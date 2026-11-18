@@ -1,3 +1,21 @@
+iceland-sensors (0.9) resolute; urgency=medium
+
+  * Attach stream pause/restore directly to systemd-suspend.service through
+    ExecStartPre/ExecStopPost, pairing cleanup with the actual operation even
+    when sleep preparation or the kernel rejects suspend.
+  * Retire the separate 0.8 sleep prerequisite unit.
+
+ -- Iceland mainline <dev@localhost>  Wed, 04 Nov 2026 02:00:00 +0000
+
+iceland-sensors (0.8) resolute; urgency=medium
+
+  * Close proxy sensor streams before sleep and restore only a proxy stopped
+    by this hook after wake or a failed sleep transaction. Keep ADSP running.
+  * Reject sleep preparation if the proxy fails to stop cleanly.
+  * Require the proxy's SSC reentrancy fixes.
+
+ -- Iceland mainline <dev@localhost>  Wed, 04 Nov 2026 01:00:00 +0000
+
 iceland-sensors (0.7) resolute; urgency=medium
 
   * Rework the boot gate: the sensors PD unit is a plain daemon again, and

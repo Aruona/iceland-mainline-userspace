@@ -1,6 +1,12 @@
 #!/bin/sh
 set -e
 if [ "$1" = configure ]; then
+	if [ -d /run/systemd/system ]; then
+		systemctl daemon-reload
+	fi
+	# Retire the 0.8 sleep.target prerequisite; suspend owns its hooks now.
+	deb-systemd-helper disable iceland-sensors-sleep.service >/dev/null 2>&1 || true
+	deb-systemd-helper purge iceland-sensors-sleep.service >/dev/null 2>&1 || true
 	deb-systemd-helper enable iceland-sensors-import.service iceland-adsprpcd-sensorspd.service iceland-sensors-ready.service >/dev/null 2>&1 || true
 	deb-systemd-invoke start iceland-sensors-import.service >/dev/null 2>&1 || true
 	deb-systemd-invoke start iceland-adsprpcd-sensorspd.service >/dev/null 2>&1 || true

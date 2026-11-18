@@ -200,6 +200,13 @@ AllowSuspend=yes
 SuspendState=mem
 MemorySleepMode=s2idle
 SLEEP
+# The WLAN root port's GPIO104 wake IRQ fires as suspend arms it, aborting
+# s2idle. Disable system wake from this port; power-key and RTC wake remain.
+mkdir -p "${TREE}/etc/udev/rules.d"
+cat > "${TREE}/etc/udev/rules.d/61-iceland-pcie-wakeup.rules" <<PCIEWAKE
+# Iceland WLAN root port: avoid the spurious GPIO104 wake IRQ during s2idle.
+ACTION=="add|bind|change", SUBSYSTEM=="pci", KERNEL=="0000:00:00.0", ATTR{vendor}=="0x17cb", ATTR{device}=="0x0123", TEST=="power/wakeup", ATTR{power/wakeup}="disabled"
+PCIEWAKE
 for u in systemd-hibernate.service systemd-suspend-then-hibernate.service \
          systemd-hybrid-sleep.service; do
     ln -sfn /dev/null "${TREE}/etc/systemd/system/${u}"

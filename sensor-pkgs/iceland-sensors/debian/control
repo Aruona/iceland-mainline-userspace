@@ -7,7 +7,7 @@ Standards-Version: 4.7.0
 
 Package: iceland-sensors
 Architecture: all
-Depends: fastrpc-support, systemd (>= 255)
+Depends: fastrpc-support, systemd (>= 255), iio-sensor-proxy (>= 3.9-1iceland2)
 Description: Qualcomm SSC sensors bring-up data and services for OnePlus Pad 4 (iceland)
  Imports the stock-ROM sensor configuration (vendor/odm SEE JSON and the
  persist sensors registry) to /var/lib/iceland-sensors and links the paths

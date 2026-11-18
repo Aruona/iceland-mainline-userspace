@@ -1,0 +1,8 @@
+iio-sensor-proxy (3.9-1iceland2) resolute; urgency=medium
+
+  * Serialize reentrant SSC light and accelerometer stream transitions.
+  * Complete pending claims when their client releases the sensor.
+  * Retain the existing coldplug claim fix.
+
+ -- Iceland mainline <dev@localhost>  Wed, 04 Nov 2026 01:00:00 +0000
+

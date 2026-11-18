@@ -1,0 +1,4 @@
+0001-ssc-claim-race.patch
+0002-iio-sensor-proxy-serialize-ssc-accel-polling.patch
+0003-iio-sensor-proxy-cancel-released-pending-claims.patch
+0005-iio-sensor-proxy-serialize-ssc-light-polling.patch

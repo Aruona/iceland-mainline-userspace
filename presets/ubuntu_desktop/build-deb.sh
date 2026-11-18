@@ -7,9 +7,9 @@
 #   1. verify the pinned inputs (upstream/ + foreign/ SHA256SUMS)
 #   2. install build deps incl. the pinned foreign debs (libssc, fastrpc)
 #   3. dpkg-buildpackage iceland-sensors (native arm64)
-#   4. dpkg-source -x the pinned iio-sensor-proxy .dsc, apply the ssc
-#      claim-race patch, the single-line Build-Depends rewrite, compat 13
-#      and the 3.9-1iceland1 changelog entry (verbatim ports), build
+#   4. dpkg-source -x the pinned iio-sensor-proxy .dsc, apply the
+#      SSC patch series, the single-line Build-Depends rewrite, compat 13
+#      and the overlay changelog, build
 #   5. collect iceland-sensors_*.deb + iio-sensor-proxy_*iceland*.deb and
 #      the runtime foreign debs into DEB_OUT
 #
@@ -36,6 +36,8 @@ command -v podman >/dev/null 2>&1 || die "podman not found"
 ( cd "${SENSOR_SRC}/upstream" && sha256sum -c SHA256SUMS >/dev/null ) || die "upstream pin mismatch"
 ( cd "${SENSOR_SRC}/foreign" && sha256sum -c SHA256SUMS >/dev/null ) || die "foreign pin mismatch"
 log "pins verified (upstream + foreign)"
+SENSORS_VERSION=$(dpkg-parsechangelog -l "${SENSOR_SRC}/iceland-sensors/debian/changelog" -SVersion)
+ISP_VERSION=$(dpkg-parsechangelog -l "${SENSOR_SRC}/iio-sensor-proxy-overlay/changelog" -SVersion)
 
 STAGE="$(dirname "${DEB_OUT}")/sensors-build/staging"
 CACHE="$(dirname "${DEB_OUT}")/sensors-build/apt-cache"
@@ -83,14 +85,18 @@ cd /tmp/iceland-sensors
 dpkg-buildpackage -us -uc -b 2>&1 | tail -2
 mv /tmp/iceland-sensors_*_all.deb "${S}/"
 
-echo "== unpack + patch + build iio-sensor-proxy 3.9-1iceland1"
+echo "== unpack + patch + build iio-sensor-proxy with SSC lifecycle fixes"
 cd /tmp
 rm -rf isp
 dpkg-source -x "${B}/upstream/iio-sensor-proxy_3.9-1.dsc" isp >/dev/null
 mkdir -p isp/debian/patches
-cp "${B}/iio-sensor-proxy-overlay/0001-ssc-claim-race.patch" isp/debian/patches/
-grep -qx 0001-ssc-claim-race.patch isp/debian/patches/series \
-    || echo 0001-ssc-claim-race.patch >> isp/debian/patches/series
+touch isp/debian/patches/series
+while IFS= read -r patch; do
+    [ -n "$patch" ] || continue
+    cp "${B}/iio-sensor-proxy-overlay/$patch" isp/debian/patches/
+    grep -qxF "$patch" isp/debian/patches/series \
+        || echo "$patch" >> isp/debian/patches/series
+done < "${B}/iio-sensor-proxy-overlay/series"
 # relax Debian pins for an Ubuntu 26.04 native build; single-line stanza
 # without build profiles (multiline trips dpkg-checkbuilddeps here)
 python3 - <<PY
@@ -104,11 +110,16 @@ s = re.sub(r"Build-Depends:.*?(?=\n\S)", new, s, count=1, flags=re.S)
 open(p, "w").write(s)
 PY
 echo 13 > isp/debian/compat
-grep -q "3.9-1iceland1" isp/debian/changelog || \
-sed -i "1i iio-sensor-proxy (3.9-1iceland1) UNRELEASED; urgency=medium\n\n  * Add ssc-claim-race.patch from piano-sensors: start polling for\n    clients that claimed while an SSC driver was still opening.\n\n -- Iceland mainline <dev@localhost>  Wed, 07 Oct 2026 09:00:00 +0000\n" isp/debian/changelog
+cat "${B}/iio-sensor-proxy-overlay/changelog" isp/debian/changelog > /tmp/isp-changelog
+mv /tmp/isp-changelog isp/debian/changelog
 cd isp
 dpkg-checkbuilddeps
-dpkg-buildpackage -us -uc -b 2>&1 | tail -2
+dpkg-buildpackage -us -uc -b > "${S}/iio-sensor-proxy-build.log" 2>&1 || {
+    tail -100 "${S}/iio-sensor-proxy-build.log"
+    exit 1
+}
+mkdir -p "${S}/debug"
+mv /tmp/iio-sensor-proxy-dbgsym_*_arm64.ddeb "${S}/debug/"
 mv /tmp/iio-sensor-proxy_*_arm64.deb "${S}/"
 echo "== container build done"
 '
@@ -117,7 +128,8 @@ echo "== container build done"
 # debs (libssc-dev / gir are build-time only and stay out of the image)
 rm -f "${DEB_OUT}"/iceland-sensors_*.deb "${DEB_OUT}"/iio-sensor-proxy_*iceland*.deb \
       "${DEB_OUT}"/libssc2_* "${DEB_OUT}"/libssc-bin_* "${DEB_OUT}"/fastrpc-support_* "${DEB_OUT}"/libfastrpc1_*
-cp -f "${STAGE}"/iceland-sensors_*_all.deb "${STAGE}"/iio-sensor-proxy_*iceland*_arm64.deb "${DEB_OUT}/"
+cp -f "${STAGE}/iceland-sensors_${SENSORS_VERSION}_all.deb" \
+      "${STAGE}/iio-sensor-proxy_${ISP_VERSION}_arm64.deb" "${DEB_OUT}/"
 cp -f "${SENSOR_SRC}"/foreign/libssc2_*_arm64.deb "${SENSOR_SRC}"/foreign/libssc-bin_*_arm64.deb \
       "${SENSOR_SRC}"/foreign/fastrpc-support_*_arm64.deb "${SENSOR_SRC}"/foreign/libfastrpc1_*_arm64.deb \
       "${DEB_OUT}/"

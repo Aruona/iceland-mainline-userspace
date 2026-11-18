@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Adapted from yzddmr6/onepluspad-2pro-mainline, fa5a25c0cd7d.
+# Keep the ADSP/file server alive; close only the proxy's sensor streams.
+# Unlike the reference, a failed stop prevents systemd-sleep from running.
+set -eu
+
+SYSTEMCTL=${ICELAND_SENSORS_SYSTEMCTL:-systemctl}
+STATE=${ICELAND_SENSORS_SLEEP_STATE:-${RUNTIME_DIRECTORY:-/run/iceland-sensors-sleep}}
+BOUND=${ICELAND_SENSORS_SLEEP_BOUND:-15}
+UNIT=iio-sensor-proxy.service
+MARK=$STATE/proxy-stopped
+
+case ${1:-} in
+pause)
+    state=$("$SYSTEMCTL" show "$UNIT" -p ActiveState --value)
+    case $state in
+    active|activating|reloading) ;;
+    inactive|failed)
+        echo "sensor sleep: proxy is $state; leave it unchanged"
+        exit 0
+        ;;
+    *)
+        echo "sensor sleep: unexpected proxy state: $state" >&2
+        exit 1
+        ;;
+    esac
+    mkdir -p "$STATE"
+    # Preserve the intent even if the stop is interrupted. ExecStopPost
+    # queues restoration both on resume and if this preparation fails.
+    : > "$MARK"
+    if ! timeout "$BOUND" "$SYSTEMCTL" stop "$UNIT"; then
+        echo "sensor sleep: proxy stop failed; refusing sleep" >&2
+        exit 1
+    fi
+    state=$("$SYSTEMCTL" show "$UNIT" -p ActiveState --value)
+    if [ "$state" != inactive ]; then
+        echo "sensor sleep: proxy did not stop cleanly ($state); refusing sleep" >&2
+        exit 1
+    fi
+    echo "sensor sleep: proxy stopped; ADSP and sensors PD retained"
+    ;;
+resume)
+    [ -e "$MARK" ] || exit 0
+    # Replace any unfinished stop job, without holding up system resume.
+    "$SYSTEMCTL" --no-block start "$UNIT"
+    rm -f "$MARK"
+    echo "sensor sleep: proxy restoration queued"
+    ;;
+*)
+    echo "usage: $0 pause|resume" >&2
+    exit 2
+    ;;
+esac

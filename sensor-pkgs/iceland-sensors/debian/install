@@ -5,3 +5,5 @@ src/iceland-adsprpcd-sensorspd.service   usr/lib/systemd/system/
 src/iceland-sensors-ready.service        usr/lib/systemd/system/
 src/61-iceland-ssc-sensors.rules         usr/lib/udev/rules.d/
 src/payload.tar.gz                       usr/share/iceland-sensors/
+src/iceland-sensors-sleep                 usr/libexec/iceland-sensors/
+src/80-iceland-sensors.conf               usr/lib/systemd/system/systemd-suspend.service.d/
