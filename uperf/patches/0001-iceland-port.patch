@@ -1,0 +1,501 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5541ba8..06608ba 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -313,13 +313,11 @@ install(FILES
+     DESTINATION share/uperf-linux
+ )
+ # This device's PowerModel. sm8550.json stays installed alongside it as a reference.
+-install(FILES config/sm8750.json
++set(UPERF_DEVICE_CONFIG "${CMAKE_CURRENT_SOURCE_DIR}/config/sm8750.json" CACHE FILEPATH "Device policy JSON")
++install(FILES "${UPERF_DEVICE_CONFIG}"
+     DESTINATION /etc/uperf-linux
+     RENAME config.json
+ )
+-install(FILES config/sm8550.json
+-    DESTINATION /etc/uperf-linux
+-)
+ install(FILES systemd/uperf-linux.service DESTINATION lib/systemd/system)
+ install(FILES config/org.uperflinux.Daemon.conf
+     DESTINATION share/dbus-1/system.d
+diff --git a/src/config_parser.c b/src/config_parser.c
+index 61e3420..325c704 100644
+--- a/src/config_parser.c
++++ b/src/config_parser.c
+@@ -171,7 +171,21 @@ static int parse_action_params(struct json_object *obj, ActionParams *ap) {
+             continue;
+         const char *sub = k + 4;
+         double d = json_object_get_double(v);
+-        if (strcmp(sub, "latencyTime") == 0) {
++        if (strcmp(sub, "freqMin") == 0 || strcmp(sub, "freqMax") == 0) {
++            if (!json_object_is_type(v, json_type_array)) return -1;
++            size_t count = json_object_array_length(v);
++            if (count == 0 || count > MAX_CLUSTERS) return -1;
++            bool is_min = strcmp(sub, "freqMin") == 0;
++            int64_t *values = is_min ? ap->cpu_freq_min : ap->cpu_freq_max;
++            for (size_t i = 0; i < count; i++) {
++                struct json_object *entry = json_object_array_get_idx(v, i);
++                if (!json_object_is_type(entry, json_type_int)) return -1;
++                values[i] = json_object_get_int64(entry);
++                if (values[i] < 0 || values[i] > INT64_C(10000000000)) return -1;
++            }
++            if (is_min) ap->has_cpu_freq_min = true;
++            else ap->has_cpu_freq_max = true;
++        } else if (strcmp(sub, "latencyTime") == 0) {
+             ap->latency_time = (float)d;
+             ap->tuning_present |= ACTION_TUNE_LATENCY_TIME;
+         } else if (strcmp(sub, "slowLimitPower") == 0) {
+@@ -706,7 +720,8 @@ static int parse_presets(struct json_object *cfg_obj, Config *out) {
+         json_object_object_foreach(mode_obj, state_name, state_obj) {
+             /* Parse global defaults (*) */
+             if (strcmp(state_name, "*") == 0) {
+-                parse_action_params(state_obj, &preset->presets.global);
++                if (parse_action_params(state_obj, &preset->presets.global) < 0)
++                    return -1;
+                 continue;
+             }
+ 
+@@ -717,7 +732,8 @@ static int parse_presets(struct json_object *cfg_obj, Config *out) {
+                          state_name, mode_name);
+                 continue;
+             }
+-            parse_action_params(state_obj, get_state_action(&preset->presets, scene));
++            if (parse_action_params(state_obj, get_state_action(&preset->presets, scene)) < 0)
++                return -1;
+         }
+     }
+     return 0;
+@@ -926,6 +942,7 @@ int config_load(Config *cfg, const char *path) {
+     }
+ 
+     cfg->cpu.enable = parse_bool_field(cpu_obj, "enable", true);
++    cfg->cpu.native_governor = parse_bool_field(cpu_obj, "nativeGovernor", false);
+     cfg->sysfs.enable = parse_bool_field(sysfs_obj, "enable", true);
+ 
+     /* Walk the top-level structure. */
+diff --git a/src/frequency_controller.c b/src/frequency_controller.c
+index e950d37..a86904a 100644
+--- a/src/frequency_controller.c
++++ b/src/frequency_controller.c
+@@ -83,3 +83,20 @@ void frequency_controller_compute_limits(const PowerModelEntry *model,
+     *minimum_hz = min_hz;
+     *maximum_hz = max_hz;
+ }
++
++/* A hardware-wide ceiling also applies to manual pins and GPU game floors.
++ * Requests are retained by the caller so cooling can restore them. */
++void frequency_controller_apply_thermal_limit(float reduction,
++                                               int64_t hardware_min,
++                                               int64_t hardware_max,
++                                               int64_t *minimum,
++                                               int64_t *maximum) {
++    if (!minimum || !maximum || hardware_min <= 0 || hardware_max < hardware_min)
++        return;
++    if (!isfinite(reduction)) reduction = 1.0f;
++    reduction = clamp_float(reduction, 0.0f, 1.0f);
++    int64_t ceiling = hardware_min + (int64_t)llround(
++        (double)(hardware_max - hardware_min) * (1.0 - reduction));
++    *maximum = clamp_frequency(*maximum, hardware_min, ceiling);
++    *minimum = clamp_frequency(*minimum, hardware_min, *maximum);
++}
+diff --git a/src/include/config.h b/src/include/config.h
+index ed3dd13..0f6ed73 100644
+--- a/src/include/config.h
++++ b/src/include/config.h
+@@ -69,9 +69,9 @@ typedef enum {
+ typedef struct {
+     uint32_t     tuning_present;
+     bool         has_cpu_freq_max;
+-    int          cpu_freq_max[MAX_CLUSTERS];  /* Hz */
++    int64_t      cpu_freq_max[MAX_CLUSTERS];  /* Hz */
+     bool         has_cpu_freq_min;
+-    int          cpu_freq_min[MAX_CLUSTERS];
++    int64_t      cpu_freq_min[MAX_CLUSTERS];
+     bool         has_gpu_max_freq;
+     int          gpu_max_freq;                /* Hz */
+     bool         has_gpu_min_freq;
+@@ -240,6 +240,7 @@ typedef struct {
+ /* CPU module configuration */
+ typedef struct {
+     bool enable;
++    bool native_governor;
+     PowerModelEntry power_model[MAX_CLUSTERS];
+     int nr_clusters;
+ } CpuConfig;
+diff --git a/src/include/frequency_controller.h b/src/include/frequency_controller.h
+index 897e76d..d10949d 100644
+--- a/src/include/frequency_controller.h
++++ b/src/include/frequency_controller.h
+@@ -23,4 +23,11 @@ void frequency_controller_compute_limits(const PowerModelEntry *model,
+                                          int64_t *minimum_hz,
+                                          int64_t *maximum_hz);
+ 
++/* Apply a shared thermal ceiling to automatic/manual CPU and GPU requests. */
++void frequency_controller_apply_thermal_limit(float reduction,
++                                               int64_t hardware_min,
++                                               int64_t hardware_max,
++                                               int64_t *minimum,
++                                               int64_t *maximum);
++
+ #endif /* UPERF_FREQUENCY_CONTROLLER_H */
+diff --git a/src/include/thermal.h b/src/include/thermal.h
+index f7a82a4..bd0681c 100644
+--- a/src/include/thermal.h
++++ b/src/include/thermal.h
+@@ -35,7 +35,7 @@ typedef struct {
+     /* Temperature limits in millidegrees C (e.g., 70000 = 70°C) */
+     int warn_temp;       /* Warning threshold — log and optionally reduce */
+     int throttle_temp;   /* Throttle threshold — reduce CPU/GPU frequency */
+-    int critical_temp;   /* Critical threshold — emergency shutdown */
++    int critical_temp;   /* Critical threshold — strongest frequency reduction */
+     int recovery_temp;   /* Recovery threshold — restore normal operation */
+ } ThermalPolicy;
+ 
+@@ -107,8 +107,7 @@ int thermal_manager_find_zone_by_type(const ThermalManager *tm, ThermalZoneType
+ /* Get human-readable string for thermal state. */
+ const char *thermal_state_to_string(ThermalState state);
+ 
+-/* Get the default thermal policy for SM8750 (Snapdragon 8 Elite),
+- * derived from the passive trip points the kernel registers. */
++/* Get a generic starting thermal policy, overridden by device configuration. */
+ ThermalPolicy thermal_default_policy(void);
+ 
+ /* Get default thermal policy for general use (conservative). */
+diff --git a/src/main.c b/src/main.c
+index aab6168..37a2b47 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -52,6 +52,8 @@ typedef struct {
+     char original_max[32];
+     gint64 hardware_min_hz;
+     gint64 hardware_max_hz;
++    gint64 requested_min_hz;
++    gint64 requested_max_hz;
+     gint64 unit_hz;
+     uint64_t cpu_mask;
+     bool manual_active;
+@@ -67,6 +69,7 @@ static ManualFreqTarget g_manual_cpu[MAX_CLUSTERS];
+ static ManualFreqTarget g_manual_gpu;
+ static int g_nr_cpu_targets;
+ static bool g_automatic_frequency_enabled;
++static bool g_restoring_frequencies;
+ static PowerMode g_requested_mode = MODE_BALANCE;
+ static PowerMode g_last_detected_app_mode = MODE_NUM;
+ static GameProcess g_game_results[MAX_GAMES];
+@@ -407,7 +410,7 @@ static int write_if_changed(const char *path, const char *current,
+     return sysfs_writer_write_raw(g_writer, path, desired);
+ }
+ 
+-static gboolean write_target_limits(ManualFreqTarget *target,
++static gboolean write_target_limits_raw(ManualFreqTarget *target,
+                                     gint64 minimum_hz,
+                                     gint64 maximum_hz) {
+     if (!g_writer || !target || !target->valid || target->unit_hz <= 0 ||
+@@ -464,6 +467,42 @@ static gboolean write_target_limits(ManualFreqTarget *target,
+     return TRUE;
+ }
+ 
++/* Keep the user's request separate from the thermally limited hardware state.
++ * Every CPU/GPU write (including fast mode and game floors) shares this cap. */
++static gboolean write_target_limits(ManualFreqTarget *target,
++                                    gint64 minimum_hz, gint64 maximum_hz) {
++    if (!target || !target->valid || minimum_hz < target->hardware_min_hz ||
++        maximum_hz > target->hardware_max_hz || minimum_hz > maximum_hz)
++        return FALSE;
++    gint64 requested_min = minimum_hz, requested_max = maximum_hz;
++    float reduction = !g_restoring_frequencies && g_sm
++        ? state_machine_get_thermal_reduction(g_sm) : 0.0f;
++    int64_t limited_min = minimum_hz, limited_max = maximum_hz;
++    frequency_controller_apply_thermal_limit(reduction,
++        target->hardware_min_hz, target->hardware_max_hz,
++        &limited_min, &limited_max);
++    if (!write_target_limits_raw(target, limited_min, limited_max)) return FALSE;
++    target->requested_min_hz = requested_min;
++    target->requested_max_hz = requested_max;
++    return TRUE;
++}
++
++static void reapply_thermal_limits(void) {
++    for (int i = 0; i <= g_nr_cpu_targets; i++) {
++        ManualFreqTarget *target = i == g_nr_cpu_targets
++            ? &g_manual_gpu : &g_manual_cpu[i];
++        if (!target->valid) continue;
++        gint64 minimum = target->requested_min_hz;
++        gint64 maximum = target->requested_max_hz;
++        if (minimum <= 0 || maximum <= 0) {
++            minimum = parse_sysfs_number(target->original_min) * target->unit_hz;
++            maximum = parse_sysfs_number(target->original_max) * target->unit_hz;
++        }
++        if (!write_target_limits(target, minimum, maximum))
++            log_error("Thermal limit write failed: %s", target->max_path);
++    }
++}
++
+ static gboolean restore_target(ManualFreqTarget *target) {
+     if (!target || !target->valid) return FALSE;
+     gint64 minimum = parse_sysfs_number(target->original_min);
+@@ -474,8 +513,7 @@ static gboolean restore_target(ManualFreqTarget *target) {
+                                           maximum * target->unit_hz);
+     if (result) {
+         target->manual_active = false;
+-    target->floor_only = false;
+-        target->modified = false;
++        target->floor_only = false;
+         target->automatic_disabled = false;
+     }
+     return result;
+@@ -645,12 +683,14 @@ static gboolean dbus_manual_freq_handler(int cluster, gint64 freq_hz,
+ static gboolean restore_frequency_targets(void) {
+     if (!g_writer) return TRUE;
+     gboolean success = TRUE;
++    g_restoring_frequencies = true;
+     for (int i = 0; i < g_nr_cpu_targets; i++) {
+         if (g_manual_cpu[i].modified && !restore_target(&g_manual_cpu[i]))
+             success = FALSE;
+     }
+     if (g_manual_gpu.modified && !restore_target(&g_manual_gpu))
+         success = FALSE;
++    g_restoring_frequencies = false;
+     return success;
+ }
+ 
+@@ -662,7 +702,6 @@ static void apply_automatic_frequency_control(const float *loads,
+ 
+     ActionParams params;
+     state_machine_get_actions(g_sm, &params);
+-    float thermal = state_machine_get_thermal_reduction(g_sm);
+     for (int cluster = 0; cluster < g_nr_cpu_targets; cluster++) {
+         ManualFreqTarget *target = &g_manual_cpu[cluster];
+         if (!target->valid || target->manual_active ||
+@@ -674,8 +713,21 @@ static void apply_automatic_frequency_control(const float *loads,
+         gint64 minimum_hz, maximum_hz;
+         frequency_controller_compute_limits(
+             &g_config.cpu.power_model[cluster], &params, cluster, demand,
+-            thermal, target->hardware_min_hz, target->hardware_max_hz,
++            0.0f, target->hardware_min_hz, target->hardware_max_hz,
+             &minimum_hz, &maximum_hz);
++        if (g_config.cpu.native_governor) {
++            /* Board policy may leave load tracking to schedutil. Only explicit
++             * scene hints and thermal ceilings then constrain its range. */
++            minimum_hz = target->hardware_min_hz;
++            maximum_hz = target->hardware_max_hz;
++            if (params.has_cpu_freq_min && params.cpu_freq_min[cluster] > 0)
++                minimum_hz = CLAMP(params.cpu_freq_min[cluster],
++                    target->hardware_min_hz, target->hardware_max_hz);
++            if (params.has_cpu_freq_max && params.cpu_freq_max[cluster] > 0)
++                maximum_hz = CLAMP(params.cpu_freq_max[cluster],
++                    target->hardware_min_hz, target->hardware_max_hz);
++            minimum_hz = MIN(minimum_hz, maximum_hz);
++        }
+         if (!write_target_limits(target, minimum_hz, maximum_hz)) {
+             target->automatic_disabled = true;
+             log_error("Automatic frequency control disabled for cluster %d "
+@@ -1019,6 +1071,7 @@ static int event_loop(void) {
+     bool previous_heavy = false;
+     SceneState published_scene = state_machine_get_scene(g_sm);
+     SceneState scheduling_scene = published_scene;
++    gint64 last_thermal_update_us = 0;
+     gint64 last_policy_update_us = 0;
+     gint64 last_sched_error_log_us = 0;
+     gint64 last_cgroup_error_log_us = 0;
+@@ -1073,7 +1126,10 @@ static int event_loop(void) {
+             }
+ 
+             /* Thermal monitoring — adjust behavior based on temperature */
+-            if (g_thermal) {
++            gint64 thermal_now_us = g_get_monotonic_time();
++            if (g_thermal && (last_thermal_update_us == 0 ||
++                thermal_now_us - last_thermal_update_us >= 250000)) {
++                last_thermal_update_us = thermal_now_us;
+                 int nr_zones = thermal_manager_zone_count(g_thermal);
+                 if (nr_zones > 0) {
+                     ThermalState tstate = thermal_manager_update(g_thermal);
+@@ -1107,6 +1163,9 @@ static int event_loop(void) {
+                                 "normal");
+                         }
+                     }
++                    /* Revisit manual CPU targets and GPU limits as well as
++                     * the automatic CPU path, on heating and cooling. */
++                    reapply_thermal_limits();
+                 }
+             }
+ 
+diff --git a/src/thermal.c b/src/thermal.c
+index 2537823..65d7b69 100644
+--- a/src/thermal.c
++++ b/src/thermal.c
+@@ -201,9 +201,17 @@ ThermalState thermal_manager_update(ThermalManager *tm) {
+         snprintf(temp_path, sizeof(temp_path),
+                  "/sys/class/thermal/thermal_zone%d/temp", zone->id);
+         char temp_str[32];
+-        if (read_line(temp_path, temp_str, sizeof(temp_str)) == 0) {
+-            zone->temp_millidegC = atoi(temp_str);
++        if (read_line(temp_path, temp_str, sizeof(temp_str)) < 0) {
++            zone->valid = false;
++            continue;
+         }
++        char *end = NULL;
++        errno = 0;
++        long measured = strtol(temp_str, &end, 10);
++        zone->valid = errno == 0 && end != temp_str && *end == '\0' &&
++                      measured > 0 && measured < 150000;
++        if (!zone->valid) continue;
++        zone->temp_millidegC = (int)measured;
+ 
+         int t = zone->temp_millidegC;
+ 
+@@ -219,25 +227,17 @@ ThermalState thermal_manager_update(ThermalManager *tm) {
+             continue;
+         }
+ 
+-        /* A single sample that leaps more than 25 C away from the previous
+-         * aggregate is discarded: real silicon does not move that fast between
+-         * two polls, so it is a transient read rather than a real excursion.
+-         * The first poll after start-up has no previous value and is accepted. */
+-        if (prev_max > 0 && t > prev_max + 25000) {
+-            nr_rejected++;
+-            continue;
+-        }
+-
+         if (t > max_trusted) max_trusted = t;
+         nr_used++;
+     }
+ 
+     if (nr_used > 0) {
+         tm->max_temp = max_trusted;
+-    } else if (prev_max > 0) {
+-        /* Everything was filtered out: keep the last good value rather than
+-         * falling back to zero, which would look like a cool device. */
+-        tm->max_temp = prev_max;
++    } else {
++        /* Missing sensors must not look cool. Keep any stronger previous
++         * reading and enter the existing critical reduction policy. */
++        tm->max_temp = prev_max > tm->policy.critical_temp
++            ? prev_max : tm->policy.critical_temp;
+     }
+     (void)nr_rejected;
+ 
+@@ -412,23 +412,12 @@ const char *thermal_state_to_string(ThermalState state) {
+ }
+ 
+ ThermalPolicy thermal_default_policy(void) {
+-    /* Defaults for SM8750 (Snapdragon 8 Elite), taken from the passive trip
+-     * points the kernel registers for this SoC.
+-     *
+-     * The CPU package zones expose trip2 = 95 C (passive, 8 C hysteresis) and
+-     * trip3 = 120 C (passive); hot and critical sit at 125 C. Every other zone
+-     * (47 of them, GPU included) only publishes a 135 C placeholder.
+-     *
+-     * So 95 C is where the kernel itself starts pulling the frequency down, and
+-     * the policy has to act before that rather than at 80 C: throttling at 80 C
+-     * leaves the top ~40% of the frequency range unused on a part that is
+-     * comfortable well above it. The recovery point keeps a 7 C gap so the
+-     * state cannot oscillate across the boundary. */
++    /* Generic starting policy; device JSON can override these thresholds. */
+     ThermalPolicy policy = {0};
+-    policy.warn_temp       = 85000;   /* 85 C: just under the 95 C kernel trip */
+-    policy.throttle_temp   = 95000;   /* 95 C: matches trip2, the real passive point */
+-    policy.critical_temp   = 120000;  /* 120 C: matches trip3 */
+-    policy.recovery_temp   = 88000;   /* 88 C: 7 C of hysteresis, no oscillation */
++    policy.warn_temp = 70000;
++    policy.throttle_temp = 80000;
++    policy.critical_temp = 95000;
++    policy.recovery_temp = 75000;
+     return policy;
+ }
+ 
+diff --git a/systemd/uperf-linux.service b/systemd/uperf-linux.service
+index 6e2c3b3..f219a23 100644
+--- a/systemd/uperf-linux.service
++++ b/systemd/uperf-linux.service
+@@ -2,6 +2,7 @@
+ Description=Uperf-Linux Userspace Performance Scheduler
+ Documentation=https://github.com/code002-2/uperf-linux
+ After=dbus.service
++Conflicts=power-profiles-daemon.service tuned.service tlp.service auto-cpufreq.service
+ 
+ [Service]
+ Type=dbus
+diff --git a/tests/test_config_parser.c b/tests/test_config_parser.c
+index abe9274..a2c8ef3 100644
+--- a/tests/test_config_parser.c
++++ b/tests/test_config_parser.c
+@@ -404,11 +404,40 @@ TEST(test_validate_cgroup_requires_sched) {
+     ASSERT_PASS("cgroup without sched rejected");
+ }
+ 
++TEST(test_64bit_frequency_actions) {
++    struct json_object *root = json_object_from_file("config/sm8550.json");
++    if (!root) { tests_failed++; return; }
++    struct json_object *modules, *cpu, *presets, *balance, *global;
++    json_object_object_get_ex(root, "modules", &modules);
++    json_object_object_get_ex(modules, "cpu", &cpu);
++    json_object_object_add(cpu, "nativeGovernor", json_object_new_boolean(1));
++    json_object_object_get_ex(root, "presets", &presets);
++    json_object_object_get_ex(presets, "balance", &balance);
++    json_object_object_get_ex(balance, "*", &global);
++    json_object_object_add(global, "cpu.freqMax",
++        json_tokener_parse("[4396800000,3628800000,2000000000]"));
++    json_object_to_file("/tmp/uperf-test-frequencies.json", root);
++    Config cfg;
++    int result = config_load(&cfg, "/tmp/uperf-test-frequencies.json");
++    ASSERT_OK(result, "64-bit frequency action parses");
++    ASSERT_EQ(cfg.cpu.native_governor, true, "native governor selected");
++    ASSERT_EQ(cfg.presets[MODE_BALANCE].presets.global.cpu_freq_max[0] ==
++              INT64_C(4396800000), true, "frequency above INT32_MAX preserved");
++    json_object_object_add(global, "cpu.freqMax", json_tokener_parse("[-1]"));
++    json_object_to_file("/tmp/uperf-test-frequencies.json", root);
++    result = config_load(&cfg, "/tmp/uperf-test-frequencies.json");
++    unlink("/tmp/uperf-test-frequencies.json");
++    json_object_put(root);
++    ASSERT_FAIL(result, "negative frequency rejected");
++    ASSERT_PASS("64-bit frequencies and validation");
++}
++
+ int main(void) {
+     printf("=== config_parser tests ===\n");
+     log_init(UPERF_LOG_WARN, 0, NULL);
+ 
+     RUN_TEST(test_load_valid_config);
++    RUN_TEST(test_64bit_frequency_actions);
+     RUN_TEST(test_load_missing_file);
+     RUN_TEST(test_load_invalid_json);
+     RUN_TEST(test_validate_valid);
+diff --git a/tests/test_frequency_controller.c b/tests/test_frequency_controller.c
+index ba2329c..e922b7a 100644
+--- a/tests/test_frequency_controller.c
++++ b/tests/test_frequency_controller.c
+@@ -74,9 +74,33 @@ static void test_limits(void) {
+           "burst raises the requested floor above raw utilization");
+ }
+ 
++static void test_shared_thermal_cap(void) {
++    int64_t minimum = 1200000000, maximum = 1200000000;
++    frequency_controller_apply_thermal_limit(0.8f, 160000000, 1200000000,
++                                             &minimum, &maximum);
++    CHECK(maximum < 370000000 && minimum == maximum,
++          "GPU fast/manual pin yields to critical thermal cap");
++    minimum = 600000000; maximum = 1200000000;
++    frequency_controller_apply_thermal_limit(1.0f, 160000000, 1200000000,
++                                             &minimum, &maximum);
++    CHECK(minimum == 160000000 && maximum == minimum,
++          "game floor cannot exceed thermal ceiling");
++    minimum = 768000000; maximum = 2000000000;
++    frequency_controller_apply_thermal_limit(0.15f, 768000000, 4396800000,
++                                             &minimum, &maximum);
++    CHECK(minimum == 768000000 && maximum == 2000000000,
++          "a lower user ceiling is preserved");
++    minimum = 1200000000; maximum = 1200000000;
++    frequency_controller_apply_thermal_limit(0.0f, 160000000, 1200000000,
++                                             &minimum, &maximum);
++    CHECK(minimum == 1200000000 && maximum == minimum,
++          "cooling permits the retained requested pin");
++}
++
+ int main(void) {
+     test_cluster_demand();
+     test_limits();
++    test_shared_thermal_cap();
+     if (failures == 0) puts("frequency_controller: all tests passed");
+     return failures == 0 ? 0 : 1;
+ }

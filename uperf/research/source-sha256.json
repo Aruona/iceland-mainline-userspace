@@ -1,0 +1,9 @@
+{
+  "system_ext/bin/horae": "a607c1910ccb831873bae5f7e3ae28bddd793a8fd336ff934bf15d1c1cc120e8",
+  "system_ext/etc/horae/horae.conf": "9511be5968fb810ad4c0567471f37c4ccfd7626a9aca11eb22b24366baf2ea83",
+  "odm/etc/horae/horae_target.conf": "d4345c6f826e4c03dcc932bf5d1356fb304bc723dbccd423956f2777ce28f6d6",
+  "odm/etc/temperature_profile/sys_thermal_control_config.xml": "d72222f9d43f8af531cca7aad8640810b00d56f4f616d1ac1538bba0a54c6d49",
+  "system_ext/app/Battery/Battery.apk": "382314cc65f7bbed3892fd138c666a28861756586b07a20b37ceb6b58b792363",
+  "system/framework/oplus-framework.jar": "3b47a02bec547b3218f8a9ff94e11bb443e985b9b980314a9e0bedd82df8af78",
+  "dtbo.img": "5284388ecd80c8c2b30b2f075c1e6a7428fbbb7cb69e41661adfa0112fa39c24"
+}

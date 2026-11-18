@@ -1,0 +1,10 @@
+Package: uperf-linux
+Version: 0.1.2-1iceland4
+Architecture: arm64
+Maintainer: Iceland mainline <dev@localhost>
+Section: utils
+Priority: optional
+Homepage: https://github.com/code002-2/uperf-linux
+Description: Userspace performance and thermal scheduler for Iceland
+ Includes the daemon, CLI, hardware configuration wizard and GTK4 GUI.
+ Uses standard cpufreq, devfreq, evdev, systemd cgroups and D-Bus.

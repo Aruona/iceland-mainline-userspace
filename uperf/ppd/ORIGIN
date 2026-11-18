@@ -1,0 +1,7 @@
+Power Profiles Daemon 0.30, GPL-3.0-or-later
+Source: https://deb.debian.org/debian/pool/main/p/power-profiles-daemon/power-profiles-daemon_0.30.orig.tar.bz2
+Upstream: https://gitlab.freedesktop.org/upower/power-profiles-daemon
+Only local backend changes are in 0001-uperf-backend.patch.
+The original daemon, D-Bus ABI, persistence, Polkit and profile holds are retained.
+Packaged as /usr/libexec/uperf-power-profiles-daemon with a systemd drop-in;
+the distro daemon executable, service, policies and CLI remain distro-owned.

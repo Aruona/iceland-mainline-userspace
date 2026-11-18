@@ -1,0 +1,521 @@
+{
+  "max_abn_tz_detect_times": 60,
+  "config_version": "2026020911",
+  "thermal_status_model": {
+    "temp_threshold": [
+      25,
+      27,
+      29,
+      31,
+      33,
+      35,
+      37,
+      39,
+      40,
+      41,
+      43,
+      45,
+      47,
+      49,
+      51,
+      53,
+      55,
+      57,
+      59,
+      61,
+      63
+    ],
+    "temp_threshold_down": [
+      23,
+      25,
+      27,
+      29,
+      31,
+      33,
+      35,
+      37,
+      39,
+      40,
+      41,
+      43,
+      45,
+      47,
+      49,
+      51,
+      53,
+      55,
+      57,
+      59,
+      61
+    ],
+    "thermal_status": [
+      -1,
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "thermal_status_report": [
+      0,
+      3,
+      6
+    ]
+  },
+  "big_data": {
+    "enable": 1
+  },
+  "shell_temp_fitting_model": {
+    "default": {
+      "temp_model": {
+        "front": {
+          "index": 10,
+          "type": 4,
+          "thermal_zone": [
+            "sys-therm-2",
+            "sys-therm-4",
+            "board_temp",
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            0.094984,
+            -0.449923,
+            1.829496,
+            -0.065122
+          ],
+          "coefficient_1": [
+            0.063965,
+            -0.385097,
+            0.211857,
+            0.026368
+          ],
+          "coefficient_2": [
+            0.076525,
+            -0.101313,
+            -1.167455,
+            0.068456
+          ],
+          "coefficient_3": [
+            0.140198,
+            0.858361,
+            -0.175002,
+            -0.011899
+          ],
+          "const_coeff": -1416.1,
+          "bat_bias": 2000
+        },
+        "frame": {
+          "index": 20,
+          "type": 4,
+          "thermal_zone": [
+            "sys-therm-2",
+            "sys-therm-4",
+            "board_temp",
+            "battery",
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            0.086325,
+            -0.295252,
+            1.070811,
+            0.044692,
+            -0.055295
+          ],
+          "coefficient_1": [
+            0.110197,
+            -0.284814,
+            0.358218,
+            -0.036653,
+            0.005648
+          ],
+          "coefficient_2": [
+            0.098194,
+            -0.180718,
+            -0.279863,
+            -0.148428,
+            0.013844
+          ],
+          "coefficient_3": [
+            0.137421,
+            0.34735,
+            -0.072294,
+            -0.082431,
+            0.131111
+          ],
+          "const_coeff": -222.6,
+          "bat_bias": 2000
+        },
+        "back": {
+          "index": 30,
+          "type": 4,
+          "thermal_zone": [
+            "sys-therm-2",
+            "sys-therm-4",
+            "board_temp",
+            "battery",
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            0.152302,
+            -0.177473,
+            1.34044,
+            -0.129286,
+            -0.063388
+          ],
+          "coefficient_1": [
+            0.10249,
+            -0.296731,
+            0.545308,
+            -0.26055,
+            0.018606
+          ],
+          "coefficient_2": [
+            0.063786,
+            -0.183312,
+            0.069828,
+            -0.365069,
+            0.013577
+          ],
+          "coefficient_3": [
+            0.09248,
+            0.176792,
+            0.097647,
+            -0.364541,
+            0.12186
+          ],
+          "const_coeff": 456.6,
+          "bat_bias": 2000
+        },
+        "board": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "board_temp"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "front_1": {
+          "index": 11,
+          "type": 4,
+          "thermal_zone": [
+            "sys-therm-4",
+            "board_temp",
+            "battery",
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            -0.05046,
+            1.361582,
+            0.376261,
+            -0.060746
+          ],
+          "coefficient_1": [
+            -0.437863,
+            1.019404,
+            0.272262,
+            -0.055036
+          ],
+          "coefficient_2": [
+            -0.597355,
+            0.559781,
+            0.10651,
+            -0.1151
+          ],
+          "coefficient_3": [
+            -0.116505,
+            -1.711061,
+            -0.315756,
+            0.708427
+          ],
+          "const_coeff": 1739.4,
+          "bat_bias": 2000
+        },
+        "back_1": {
+          "index": 31,
+          "type": 4,
+          "thermal_zone": [
+            "sys-therm-2",
+            "sys-therm-4",
+            "board_temp",
+            "battery",
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            0.023627,
+            -0.111185,
+            0.235102,
+            -0.174224,
+            -0.05589
+          ],
+          "coefficient_1": [
+            0.039721,
+            -0.088277,
+            0.561425,
+            -0.066857,
+            0.01901
+          ],
+          "coefficient_2": [
+            0.04633,
+            -0.33233,
+            0.671352,
+            -0.088152,
+            -0.069641
+          ],
+          "coefficient_3": [
+            0.07098,
+            -0.216746,
+            0.180778,
+            -0.138645,
+            0.447351
+          ],
+          "const_coeff": 258.0,
+          "bat_bias": 2000
+        }
+      }
+    },
+    "backup_battery": {
+      "temp_model": {
+        "front": {
+          "index": 0,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "frame": {
+          "index": 1,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "back": {
+          "index": 2,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "board": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        }
+      }
+    },
+    "ambient": {
+      "temp_model": {
+        "power": {
+          "index": 0,
+          "type": 1,
+          "thermal_zone": [
+            "board_temp",
+            "sys-therm-4",
+            "sys-therm-2"
+          ],
+          "coefficient": [
+            -5.81514,
+            -1.66027,
+            -0.301516,
+            -119.099
+          ]
+        },
+        "primary": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "chg_cp_therm"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "secondary": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        }
+      },
+      "ambient_fitting": {
+        "paramter_name": [
+          "alpha_0",
+          "alpha_1",
+          "beta_0",
+          "beta_1",
+          "beta_2",
+          "beta_3",
+          "beta_4"
+        ],
+        "coefficient": [
+          -0.361346,
+          1.00249,
+          -4.94457,
+          4.0164,
+          -4.06272,
+          -12.7072,
+          21.467
+        ],
+        "const_time_1": 780,
+        "const_time_2": 636,
+        "delta_time": 20,
+        "calc_duration": 30,
+        "out_duration": 60,
+        "filter_length": 5,
+        "iteration_times": 100,
+        "iteration_error": 1,
+        "temp_rate_threshold": 20.0
+      }
+    },
+    "ambient_charge": {
+      "temp_model": {
+        "power": {
+          "index": 0,
+          "type": 1,
+          "thermal_zone": [
+            "chg_cp_therm",
+            "sys-therm-2",
+            "sys-therm-4"
+          ],
+          "coefficient": [
+            0.146614,
+            -0.271305,
+            -1.62236,
+            -5245.38
+          ]
+        },
+        "primary": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "battery"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        },
+        "secondary": {
+          "index": -1,
+          "type": 1,
+          "thermal_zone": [
+            "board_temp"
+          ],
+          "coefficient": [
+            1,
+            0
+          ]
+        }
+      },
+      "ambient_fitting": {
+        "paramter_name": [
+          "alpha_0",
+          "alpha_1",
+          "beta_0",
+          "beta_1",
+          "beta_2",
+          "beta_3",
+          "beta_4"
+        ],
+        "coefficient": [
+          2.18894,
+          0.897763,
+          6.07545,
+          -10.5187,
+          8.33934,
+          0.581276,
+          4.27616
+        ],
+        "const_time_1": 414,
+        "const_time_2": 416,
+        "delta_time": 20,
+        "calc_duration": 30,
+        "out_duration": 60,
+        "filter_length": 5,
+        "iteration_times": 100,
+        "iteration_error": 1,
+        "temp_rate_threshold": 20.0
+      }
+    }
+  },
+  "specified_tempzone_info": {
+    "thermal_zone_type": [
+      "battery",
+      "sys-therm-3",
+      "gpuss-0",
+      "cpu-0-0-0",
+      "sys-therm-5",
+      "sys-therm-4",
+      "mdmss-0"
+    ]
+  },
+  "thermal_hal_status_trip": {
+    "thermal_decs": [
+      "NONE",
+      "LIGHT",
+      "MODERATE",
+      "SEVERE",
+      "CRITICAL",
+      "EMERGENCY",
+      "SHUTDOWN"
+    ],
+    "thermal_status": [
+      4,
+      6,
+      8,
+      10,
+      13,
+      15,
+      20
+    ]
+  },
+  "old_safety_project": [
+    "25978"
+  ],
+  "ambient_model_version": {
+    "ambient": 2,
+    "ambient_charge": 2
+  }
+}

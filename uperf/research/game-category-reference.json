@@ -1,0 +1,124 @@
+{
+  "source": "odm/etc/temperature_profile/sys_thermal_control_config.xml",
+  "sha256": "d72222f9d43f8af531cca7aad8640810b00d56f4f616d1ac1538bba0a54c6d49",
+  "category": "category_4",
+  "meaning_source": "Battery.apk: com.oplus.deepthinker.sdk.app.apptype.AppTypeUtils.TYPE_GAME = 4",
+  "merge_source": "o9.h.o1() -> i1(): clone same-gear global policy, override explicitly present category attributes",
+  "rows": [
+    {
+      "tempGear": "2",
+      "cpu": "-1",
+      "gpu": "-1",
+      "restrict": "0",
+      "brightness": "0",
+      "charge": "5",
+      "modem": "0",
+      "disFlashlight": "0",
+      "stopCameraVideo": "0",
+      "disCamera": "0",
+      "disWifiHotSpot": "0",
+      "disTorch": "0",
+      "fps": "0",
+      "refreshRate": "0",
+      "disVideoSR": "0",
+      "disOSIE": "0",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "3",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0",
+      "charge": "3"
+    },
+    {
+      "tempGear": "4",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0",
+      "charge": "3"
+    },
+    {
+      "tempGear": "5",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0",
+      "charge": "3"
+    },
+    {
+      "tempGear": "6",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0"
+    },
+    {
+      "tempGear": "7",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0"
+    },
+    {
+      "tempGear": "8",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0",
+      "charge": "2",
+      "fps": "0",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "9",
+      "cpu": "-1",
+      "gpu": "-1",
+      "brightness": "0",
+      "charge": "2",
+      "fps": "0",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "10",
+      "cpu": "-1",
+      "brightness": "0",
+      "charge": "2",
+      "fps": "0",
+      "disHBMHB": "0",
+      "refreshRate": "0"
+    },
+    {
+      "tempGear": "11",
+      "cpu": "-1",
+      "brightness": "0",
+      "charge": "2",
+      "disWifiHotSpot": "3",
+      "refreshRate": "0",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "12",
+      "cpu": "5",
+      "brightness": "0",
+      "charge": "2",
+      "disFlashlight": "4",
+      "stopCameraVideo": "1",
+      "refreshRate": "0",
+      "disWifiHotSpot": "1",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "13",
+      "cpu": "6",
+      "gpu": "6",
+      "charge": "2",
+      "disFlashlight": "1",
+      "stopCameraVideo": "1",
+      "fps": "50",
+      "disHBMHB": "0"
+    },
+    {
+      "tempGear": "14",
+      "charge": "2",
+      "fps": "50",
+      "disHBMHB": "0"
+    }
+  ]
+}

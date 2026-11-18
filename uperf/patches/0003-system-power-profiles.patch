@@ -1,0 +1,795 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -240,6 +240,12 @@
+     target_link_libraries(test_dbus_interface PRIVATE
+         gio-2.0 gobject-2.0 ${GLIB2_LIBRARIES} PkgConfig::POLKIT pthread
+     )
++
++    add_executable(system_profile_backend tests/system_profile_backend.c
++        src/dbus_interface.c src/log.c)
++    target_include_directories(system_profile_backend PRIVATE ${GLIB2_INCLUDE_DIRS} src/include)
++    target_link_libraries(system_profile_backend PRIVATE
++        gio-2.0 gobject-2.0 ${GLIB2_LIBRARIES} PkgConfig::POLKIT pthread)
+ 
+     add_executable(test_config_file
+         tests/test_config_file.c
+--- a/config/dbus-interface.xml
++++ b/config/dbus-interface.xml
+@@ -69,6 +69,11 @@
+          ============================================================ -->
+ 
+     <!-- Change power mode. Triggers state machine reset. -->
++    <!-- Backend only: caller must own the PPD well-known bus name. -->
++    <method name="ApplySystemProfile">
++      <arg direction="in" type="s" name="profile"/>
++      <arg direction="out" type="b" name="success"/>
++    </method>
+     <method name="SetMode">
+       <arg direction="in" type="s" name="mode"/>
+       <arg direction="out" type="b" name="success"/>
+--- a/config/org.uperflinux.Daemon.conf
++++ b/config/org.uperflinux.Daemon.conf
+@@ -6,6 +6,8 @@
+   <!-- Only the root daemon may own the well-known service name. -->
+   <policy user="root">
+     <allow own="org.uperflinux.Daemon"/>
++    <allow send_destination="org.uperflinux.Daemon" send_interface="org.uperflinux.Daemon"
++           send_member="ApplySystemProfile"/>
+   </policy>
+ 
+   <!-- These calls must reach the daemon so it can authorize each caller with
+--- a/gui/main.c
++++ b/gui/main.c
+@@ -39,8 +39,8 @@
+         { "Failed to set power mode", "设置性能模式失败" },
+         { "Games",                  "游戏" },
+         { "Detected Games",         "已识别的游戏" },
+-        { "Running game and game-like processes. Assign a per-app power mode.",
+-          "正在运行的游戏类进程，可为每个应用单独指定性能模式。" },
++        { "Games follow the system power profile.",
++          "游戏遵循系统性能模式。" },
+         { "No games detected",      "未检测到游戏" },
+         { "Launch a game and it will appear here.", "启动游戏后就会显示在这里。" },
+         { "Frequency",              "频率" },
+@@ -256,7 +256,7 @@
+     GtkWidget  *row_tracked;
+ 
+     /* Mode selector buttons (linked group) */
+-    GtkWidget  *mode_buttons[4];
++    GtkWidget  *mode_buttons[3];
+ 
+     /* Games */
+     GtkWidget  *games_group;
+@@ -313,8 +313,8 @@
+                                     mode_display_name(p->current_mode));
+ 
+     /* Keep the mode selector in sync with the daemon's actual mode. */
+-    static const char *modes[] = { "balance", "powersave", "performance", "fast" };
+-    for (int i = 0; i < 4; i++) {
++    static const char *modes[] = { "balance", "powersave", "performance" };
++    for (int i = 0; i < 3; i++) {
+         if (!g_app.mode_buttons[i]) continue;
+         gboolean active = !g_strcmp0(p->current_mode, modes[i]);
+         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(g_app.mode_buttons[i])) != active)
+@@ -397,27 +397,6 @@
+     const char *mode = ud;
+     if (g_app.proxy && !dbus_proxy_set_mode(g_app.proxy, mode))
+         toast(tr("Failed to set power mode"));
+-}
+-
+-/* Games: per-app mode dropdown */
+-typedef struct { gint pid; gchar *app; } GameTarget;
+-
+-static void game_target_free(gpointer data, GClosure *closure) {
+-    (void)closure;
+-    GameTarget *t = data;
+-    if (!t) return;
+-    g_free(t->app);
+-    g_free(t);
+-}
+-
+-static void on_game_mode_selected(GObject *obj, GParamSpec *pspec, gpointer ud) {
+-    (void)pspec;
+-    if (!g_app.proxy) return;
+-    GameTarget *t = ud;
+-    guint idx = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+-    static const char *modes[] = { "balance", "powersave", "performance", "fast" };
+-    if (t && idx < G_N_ELEMENTS(modes))
+-        dbus_proxy_set_game_mode(g_app.proxy, t->pid, t->app, modes[idx]);
+ }
+ 
+ /* Logs */
+@@ -552,10 +531,10 @@
+     gtk_widget_set_margin_top(btn_box, 4);
+     gtk_widget_set_margin_bottom(btn_box, 4);
+ 
+-    static const char *modes[]   = { "balance", "powersave", "performance", "fast" };
+-    static const char *labels[]  = { "Balance", "Power Save", "Performance", "Fast" };
++    static const char *modes[]   = { "balance", "powersave", "performance" };
++    static const char *labels[]  = { "Balance", "Power Save", "Performance" };
+     GtkWidget *first = NULL;
+-    for (int i = 0; i < 4; i++) {
++    for (int i = 0; i < 3; i++) {
+         GtkWidget *b = gtk_toggle_button_new_with_label(tr_mode(labels[i]));
+         gtk_widget_set_hexpand(b, TRUE);
+         if (first)
+@@ -649,7 +628,6 @@
+     g_app.game_rows = g_malloc0(n * sizeof(GtkWidget *));
+     g_app.game_rows_len = n;
+ 
+-    static const char *choices[] = { "balance", "powersave", "performance", "fast", NULL };
+ 
+     for (int i = 0; i < n; i++) {
+         GtkWidget *row = adw_action_row_new();
+@@ -674,26 +652,8 @@
+         adw_action_row_add_prefix(ADW_ACTION_ROW(row),
+             gtk_image_new_from_icon_name("applications-games-symbolic"));
+ 
+-        GtkStringList *list = gtk_string_list_new(choices);
+-        GtkWidget *dd = gtk_drop_down_new(G_LIST_MODEL(list), NULL);
+-        gtk_widget_set_valign(dd, GTK_ALIGN_CENTER);
+-        g_object_unref(list);
+-
+-        const gchar *cur = g_app.proxy->game_mode[i];
+-        for (guint j = 0; choices[j]; j++)
+-            if (!g_strcmp0(choices[j], cur)) {
+-                gtk_drop_down_set_selected(GTK_DROP_DOWN(dd), j);
+-                break;
+-            }
+-
+-        GameTarget *t = g_new0(GameTarget, 1);
+-        t->pid = g_app.proxy->game_pid[i];
+-        t->app = g_strdup(g_app.proxy->game_comm[i]);
+-        g_signal_connect_data(dd, "notify::selected",
+-                              G_CALLBACK(on_game_mode_selected), t,
+-                              game_target_free, 0);
+-
+-        adw_action_row_add_suffix(ADW_ACTION_ROW(row), dd);
++        GtkWidget *mode = gtk_label_new(mode_display_name(g_app.proxy->game_mode[i]));
++        adw_action_row_add_suffix(ADW_ACTION_ROW(row), mode);
+         adw_preferences_group_add(ADW_PREFERENCES_GROUP(g_app.games_group), row);
+         g_app.game_rows[i] = row;
+     }
+@@ -706,7 +666,7 @@
+     adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(g_app.games_group),
+                                     tr("Detected Games"));
+     adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(g_app.games_group),
+-        tr("Running game and game-like processes. Assign a per-app power mode."));
++        tr("Games follow the system power profile."));
+     adw_preferences_page_add(ADW_PREFERENCES_PAGE(page),
+                              ADW_PREFERENCES_GROUP(g_app.games_group));
+ 
+--- a/packaging/debian/postinst
++++ b/packaging/debian/postinst
+@@ -9,7 +9,11 @@
+ 
+         systemctl daemon-reload 2>/dev/null || true
+         if systemctl is-active --quiet uperf-linux.service 2>/dev/null; then
+-            systemctl restart uperf-linux.service 2>/dev/null || true
++            # Migrate the earlier exclusive-owner setup to PPD + uperf backend.
++            systemctl unmask power-profiles-daemon.service
++            systemctl restart uperf-linux.service
++            systemctl enable power-profiles-daemon.service
++            systemctl restart power-profiles-daemon.service
+         fi
+ 
+         echo "uperf-linux installed successfully."
+--- a/packaging/debian/postrm
++++ b/packaging/debian/postrm
+@@ -8,6 +8,8 @@
+         systemctl reload dbus 2>/dev/null \
+             || systemctl reload dbus-broker 2>/dev/null || true
+         systemctl daemon-reload 2>/dev/null || true
++        # The drop-in is gone; return to the distribution daemon.
++        systemctl try-restart power-profiles-daemon.service 2>/dev/null || true
+         ;;
+ 
+     upgrade|failed-upgrade|abort-install|abort-upgrade|disappear)
+--- a/src/cli.c
++++ b/src/cli.c
+@@ -139,7 +139,7 @@
+ 
+ static int cmd_mode(const char *mode) {
+     if (strcmp(mode, "balance") != 0 && strcmp(mode, "powersave") != 0 &&
+-        strcmp(mode, "performance") != 0 && strcmp(mode, "fast") != 0) {
++        strcmp(mode, "performance") != 0) {
+         fprintf(stderr, "Invalid mode: %s\n", mode);
+         return 1;
+     }
+--- a/src/config_parser.c
++++ b/src/config_parser.c
+@@ -944,6 +944,27 @@
+             g->cpu_max_hz[c] = json_object_get_int64(v);
+             if (g->cpu_max_hz[c] < 0 || g->cpu_max_hz[c] > 10000000000LL) return -1;
+         }
++        /* An omitted exception inherits the ordinary policy, never uncaps it. */
++        memcpy(g->performance_cpu_max_hz, g->cpu_max_hz, sizeof(g->cpu_max_hz));
++        g->performance_gpu_max_hz = g->gpu_max_hz;
++        struct json_object *perf;
++        if (json_object_object_get_ex(row, "performance_cpu_max_hz", &perf)) {
++            if (!json_object_is_type(perf, json_type_array) ||
++                json_object_array_length(perf) != (size_t)p->nr_clusters) return -1;
++            for (int c = 0; c < p->nr_clusters; c++) {
++                struct json_object *v = json_object_array_get_idx(perf, c);
++                if (!json_object_is_type(v, json_type_int)) return -1;
++                int64_t hz = json_object_get_int64(v);
++                if (hz < 0 || hz > 10000000000LL) return -1;
++                g->performance_cpu_max_hz[c] = hz;
++            }
++        }
++        if (json_object_object_get_ex(row, "performance_gpu_max_hz", &perf)) {
++            if (!json_object_is_type(perf, json_type_int)) return -1;
++            int64_t hz = json_object_get_int64(perf);
++            if (hz < 0 || hz > 10000000000LL) return -1;
++            g->performance_gpu_max_hz = hz;
++        }
+     }
+     return 0;
+ }
+--- a/src/dbus_interface.c
++++ b/src/dbus_interface.c
+@@ -46,6 +46,8 @@
+     gboolean skin_valid;
+ 
+     /* Mode change handler */
++    gboolean system_profiles;
++    guint ppd_watch;
+     DbusSetModeFunc    set_mode_cb;
+     void              *set_mode_ud;
+     DbusReloadConfigFunc reload_config_cb;
+@@ -137,6 +139,10 @@
+     "    <property name=\"ActiveProcess\" type=\"i\" access=\"read\">\n"
+     "      <annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"true\"/>\n"
+     "    </property>\n"
++    "    <method name=\"ApplySystemProfile\">\n"
++    "      <arg direction=\"in\" type=\"s\" name=\"profile\"/>\n"
++    "      <arg direction=\"out\" type=\"b\" name=\"success\"/>\n"
++    "    </method>\n"
+     "    <method name=\"SetMode\">\n"
+     "      <arg direction=\"in\" type=\"s\" name=\"mode\"/>\n"
+     "      <arg direction=\"out\" type=\"b\" name=\"success\"/>\n"
+@@ -237,6 +243,36 @@
+         dbus_manager_finalize(mgr);
+ }
+ 
++#define PPD_NAME "org.freedesktop.UPower.PowerProfiles"
++#define PPD_PATH "/org/freedesktop/UPower/PowerProfiles"
++
++static const char *profile_to_mode(const char *profile) {
++    if (!strcmp(profile, "balanced")) return "balance";
++    if (!strcmp(profile, "power-saver")) return "powersave";
++    if (!strcmp(profile, "performance")) return "performance";
++    return NULL;
++}
++static const char *mode_to_profile(const char *mode) {
++    if (!strcmp(mode, "balance")) return "balanced";
++    if (!strcmp(mode, "powersave")) return "power-saver";
++    if (!strcmp(mode, "performance")) return "performance";
++    return NULL;
++}
++
++static void profile_request_done(GObject *connection, GAsyncResult *result, gpointer data) {
++    GDBusMethodInvocation *invocation = data;
++    GError *error = NULL;
++    GVariant *reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(connection), result, &error);
++    if (error) {
++        g_dbus_method_invocation_return_gerror(invocation, error);
++        g_error_free(error);
++    } else {
++        g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", TRUE));
++    }
++    if (reply) g_variant_unref(reply);
++    g_object_unref(invocation);
++}
++
+ /* Handle SetMode after the caller has been authorized. */
+ static void handle_set_mode(DbusManager *mgr, GVariant *parameters,
+                             GDBusMethodInvocation *invocation) {
+@@ -245,11 +281,22 @@
+     g_variant_get(parameters, "(&s)", &mode);
+     log_info("DBus SetMode called: %s", mode);
+ 
+-    gboolean success = FALSE;
+-    if (mgr->set_mode_cb) {
+-        mgr->set_mode_cb(mode, mgr->set_mode_ud);
+-        success = TRUE;
+-    }
++    if (mgr->system_profiles) {
++        const char *profile = mode_to_profile(mode);
++        if (!profile) {
++            g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
++            return;
++        }
++        /* Async: PPD calls ApplySystemProfile back into this same main loop.
++         * A synchronous forward here would deadlock the two daemons. */
++        g_dbus_connection_call(mgr->bus_conn, PPD_NAME, PPD_PATH,
++            "org.freedesktop.DBus.Properties", "Set",
++            g_variant_new("(ssv)", PPD_NAME, "ActiveProfile", g_variant_new_string(profile)),
++            G_VARIANT_TYPE_UNIT, G_DBUS_CALL_FLAGS_NONE, 10000,
++            mgr->authorization_cancel, profile_request_done, g_object_ref(invocation));
++        return;
++    }
++    gboolean success = mgr->set_mode_cb && mgr->set_mode_cb(mode, mgr->set_mode_ud);
+ 
+     g_dbus_method_invocation_return_value(invocation,
+         g_variant_new("(b)", success));
+@@ -374,6 +421,10 @@
+         handle_reload_config(mgr, invocation);
+         return;
+     } else if (strcmp(method_name, "SetGameMode") == 0) {
++        if (mgr->system_profiles) {
++            g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", FALSE));
++            return;
++        }
+         int pid_in;
+         const char *app_in, *mode_in;
+         g_variant_get(parameters, "(i&s&s)", &pid_in, &app_in, &mode_in);
+@@ -484,6 +535,24 @@
+     (void)object_path;
+     (void)interface_name;
+     DbusManager *mgr = user_data;
++    if (!strcmp(method_name, "ApplySystemProfile")) {
++        /* Only the actual PPD bus owner may bypass public policy selection. */
++        GVariant *owner_reply = g_dbus_connection_call_sync(mgr->bus_conn,
++            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
++            "GetNameOwner", g_variant_new("(s)", PPD_NAME), G_VARIANT_TYPE("(s)"),
++            G_DBUS_CALL_FLAGS_NONE, 2000, NULL, NULL);
++        const char *owner = NULL;
++        if (owner_reply) g_variant_get(owner_reply, "(&s)", &owner);
++        gboolean allowed = mgr->system_profiles && owner && !strcmp(sender, owner);
++        if (owner_reply) g_variant_unref(owner_reply);
++        if (!allowed) { return_access_denied(invocation, method_name); return; }
++        const char *profile;
++        g_variant_get(parameters, "(&s)", &profile);
++        const char *mode = profile_to_mode(profile);
++        gboolean ok = mode && mgr->set_mode_cb && mgr->set_mode_cb(mode, mgr->set_mode_ud);
++        g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", ok));
++        return;
++    }
+     const char *action_id = authorization_action_for_method(method_name);
+ 
+     if (!action_id) {
+@@ -791,6 +860,10 @@
+ }
+ 
+ void dbus_manager_free(DbusManager *mgr) {
++    if (mgr && mgr->ppd_watch) {
++        g_bus_unwatch_name(mgr->ppd_watch);
++        mgr->ppd_watch = 0;
++    }
+     if (!mgr || mgr->shutting_down) return;
+     mgr->shutting_down = TRUE;
+     if (mgr->authorization_cancel)
+@@ -1114,3 +1187,17 @@
+     if (!mgr) return;
+     mgr->skin_temp = temp; mgr->skin_gear = gear; mgr->skin_valid = valid;
+ }
++
++static void system_profiles_lost(GDBusConnection *connection, const gchar *name, gpointer data) {
++    (void)connection; (void)name;
++    DbusManager *mgr = data;
++    if (mgr->set_mode_cb) mgr->set_mode_cb("balance", mgr->set_mode_ud);
++    log_warn("Power Profiles service unavailable; reverting to balanced thermal policy");
++}
++
++void dbus_manager_enable_system_profiles(DbusManager *mgr) {
++    if (!mgr || mgr->system_profiles) return;
++    mgr->system_profiles = TRUE;
++    mgr->ppd_watch = g_bus_watch_name_on_connection(mgr->bus_conn, PPD_NAME,
++        G_BUS_NAME_WATCHER_FLAGS_NONE, NULL, system_profiles_lost, mgr, NULL);
++}
+--- a/src/include/dbus_interface.h
++++ b/src/include/dbus_interface.h
+@@ -96,6 +96,9 @@
+  * pointer remains owned by the manager and is invalidated by the next update. */
+ const GameProcessEntry *dbus_manager_get_games(const DbusManager *mgr, int *nr);
+ 
++/* Route public SetMode calls through PPD; backend accepts only its bus owner. */
++void dbus_manager_enable_system_profiles(DbusManager *mgr);
++
+ /* Get the current mode string (for DBus property getter). */
+ const char *dbus_manager_get_mode(const DbusManager *mgr);
+ 
+@@ -114,7 +117,7 @@
+  * to the daemon's internal mode-changing logic.
+  * set_mode_callback: function pointer that actually changes the mode.
+  * user_data: opaque pointer passed to callback. */
+-typedef void (*DbusSetModeFunc)(const char *mode, void *user_data);
++typedef gboolean (*DbusSetModeFunc)(const char *mode, void *user_data);
+ void dbus_manager_set_mode_handler(DbusManager *mgr,
+                                     DbusSetModeFunc callback,
+                                     void *user_data);
+--- a/src/include/thermal.h
++++ b/src/include/thermal.h
+@@ -37,6 +37,8 @@
+     int rise_temp, down_temp, status;
+     int64_t cpu_max_hz[THERMAL_MAX_CLUSTERS];
+     int64_t gpu_max_hz;
++    int64_t performance_cpu_max_hz[THERMAL_MAX_CLUSTERS];
++    int64_t performance_gpu_max_hz;
+ } ThermalGear;
+ 
+ typedef struct {
+@@ -88,6 +90,7 @@
+ int thermal_manager_skin_status(const ThermalManager *tm);
+ bool thermal_manager_skin_valid(const ThermalManager *tm);
+ int64_t thermal_manager_skin_cap(const ThermalManager *tm, int cluster);
++void thermal_manager_set_performance(ThermalManager *tm, bool enabled);
+ 
+ /* Read temperatures from all discovered zones.
+  * Returns the current ThermalState. */
+--- a/src/main.c
++++ b/src/main.c
+@@ -72,8 +72,7 @@
+ static int g_nr_cpu_targets;
+ static bool g_automatic_frequency_enabled;
+ static bool g_restoring_frequencies;
+-static PowerMode g_requested_mode = MODE_BALANCE;
+-static PowerMode g_last_detected_app_mode = MODE_NUM;
++
+ static GameProcess g_game_results[MAX_GAMES];
+ static int g_nr_game_results;
+ 
+@@ -553,30 +552,6 @@
+     return result;
+ }
+ 
+-/* Raise the floor of a target without pinning its ceiling.
+- *
+- * write_manual_target() sets min and max to the same value, which takes the
+- * governor out of the loop entirely. During a game that is the wrong shape:
+- * the GPU is idle between frames, and a governor that keeps its freedom drops
+- * down for those gaps and comes back up, which costs less power than holding
+- * the top bin the whole time. What hurts is the opposite case, where the
+- * governor lets the clock fall so far that the next frame stalls while it
+- * climbs back. Setting a floor and leaving the ceiling at the hardware maximum
+- * keeps the second from happening without giving up the first.
+- */
+-static gboolean write_frequency_floor(ManualFreqTarget *target, gint64 floor_hz) {
+-    if (!target || !target->valid) return FALSE;
+-    if (floor_hz < target->hardware_min_hz || floor_hz > target->hardware_max_hz)
+-        return FALSE;
+-
+-    gboolean result = write_target_limits(target, floor_hz, target->hardware_max_hz);
+-    if (result) {
+-        target->manual_active = true;
+-        target->floor_only = true;
+-    }
+-    return result;
+-}
+-
+ static gboolean write_manual_target(ManualFreqTarget *target, gint64 freq_hz) {
+     if (!target || !target->valid || freq_hz < 0) return FALSE;
+     if (freq_hz == 0) return restore_target(target);
+@@ -818,27 +793,6 @@
+     }
+ }
+ 
+-/* The GPU floor used while a game is running.
+- *
+- * 600 MHz is far enough above the 160 MHz bottom of the table that the
+- * governor never has to climb out of the basement between frames, and far
+- * enough below the 1.1 GHz ceiling that it still has room to drop when the
+- * GPU really is idle. Pinning min and max together would be worse than
+- * useless here: it would hold the top bin through every idle gap. */
+-#define GPU_GAME_FLOOR_HZ 600000000
+-
+-static void apply_gpu_game_floor(void) {
+-    if (g_manual_gpu.valid && !g_manual_gpu.manual_active)
+-        write_frequency_floor(&g_manual_gpu, GPU_GAME_FLOOR_HZ);
+-}
+-
+-static void release_gpu_game_floor(void) {
+-    /* Only undo the floor if nothing else pinned the GPU. A manual override
+-     * from uperfctl set-freq owns the target and must not be disturbed. */
+-    if (g_manual_gpu.valid && g_manual_gpu.floor_only)
+-        restore_target(&g_manual_gpu);
+-}
+-
+ static void apply_power_mode(PowerMode mode, const char *source) {
+     if (!g_sm || mode < 0 || mode >= MODE_NUM) return;
+ 
+@@ -866,22 +820,19 @@
+ }
+ 
+ /* DBus mode change handler */
+-static void dbus_mode_handler(const char *mode, void *ud) {
++static gboolean dbus_mode_handler(const char *mode, void *ud) {
+     (void)ud;
+-    if (!mode) return;
+-    PowerMode power_mode;
+-    if (strcmp(mode, "balance") == 0)
+-        power_mode = MODE_BALANCE;
+-    else if (strcmp(mode, "powersave") == 0)
+-        power_mode = MODE_POWERSAVE;
+-    else if (strcmp(mode, "performance") == 0)
+-        power_mode = MODE_PERFORMANCE;
+-    else if (strcmp(mode, "fast") == 0)
+-        power_mode = MODE_FAST;
+-    else
+-        return;
+-    g_requested_mode = power_mode;
+-    apply_power_mode(power_mode, "D-Bus request");
++    PowerMode selected;
++    if (!strcmp(mode, "balance")) selected = MODE_BALANCE;
++    else if (!strcmp(mode, "powersave")) selected = MODE_POWERSAVE;
++    else if (!strcmp(mode, "performance")) selected = MODE_PERFORMANCE;
++    else return FALSE;
++    thermal_manager_set_performance(g_thermal, selected == MODE_PERFORMANCE);
++    apply_power_mode(selected, "system power profile");
++    /* Reapply immediately, including manual targets, without waiting for a
++     * new temperature reading. Keep the existing hysteresis row. */
++    reapply_thermal_limits();
++    return TRUE;
+ }
+ static void signal_handler(int sig) {
+     if (sig == SIGINT || sig == SIGTERM || sig == SIGQUIT) {
+@@ -1072,6 +1023,7 @@
+     g_writer = next_writer;
+     g_im = next_input;
+     g_thermal = next_thermal;
++    thermal_manager_set_performance(g_thermal, active_mode == MODE_PERFORMANCE);
+     g_task_scheduler = task_scheduler_new(&g_config, SCHEDULER_STATE_FILE);
+     g_cgroup_manager = cgroup_manager_new(&g_config, CGROUP_STATE_FILE);
+     if (!g_task_scheduler || !g_cgroup_manager ||
+@@ -1281,37 +1233,8 @@
+                 g_nr_game_results = game_scanner_get_results(
+                     g_scanner, g_game_results, MAX_GAMES);
+                 int nr = g_nr_game_results;
+-                PowerMode detected_mode = MODE_BALANCE;
+-                for (int i = 0; i < nr; i++) {
+-                    const char *app_mode = game_scanner_get_app_mode(
+-                        g_scanner, g_game_results[i].comm);
+-                    if (strcmp(app_mode, "performance") == 0 ||
+-                        strcmp(app_mode, "fast") == 0) {
+-                        detected_mode = MODE_PERFORMANCE;
+-                        break;
+-                    }
+-                    if (strcmp(app_mode, "powersave") == 0)
+-                        detected_mode = MODE_POWERSAVE;
+-                }
+-                /* The GPU floor follows the game list rather than the power
+-                 * mode. A mode can be set from several places and is sticky,
+-                 * so keying the floor on it meant the floor outlived the game;
+-                 * this runs on every scan and cannot get stuck. */
+-                if (nr > 0) {
+-                    apply_gpu_game_floor();
+-                } else if (g_manual_gpu.floor_only) {
+-                    release_gpu_game_floor();
+-                    log_info("GPU game floor released");
+-                }
+-
+-                if (detected_mode != g_last_detected_app_mode) {
+-                    g_last_detected_app_mode = detected_mode;
+-                    apply_power_mode(
+-                        detected_mode == MODE_BALANCE
+-                            ? g_requested_mode : detected_mode,
+-                        detected_mode == MODE_BALANCE
+-                            ? "per-app override ended" : "per-app rule");
+-                }
++                /* Detection never selects a power mode or a GPU floor. The
++                 * system profile also governs games and per-app rules. */
+                 if (g_dbus) {
+                     GameProcessEntry dbus_games[MAX_GAMES];
+                     for (int i = 0; i < nr; i++) {
+@@ -1323,8 +1246,7 @@
+                             g_game_results[i].package);
+                         /* Look up per-app mode */
+                         dbus_games[i].mode = g_strdup(
+-                            game_scanner_get_app_mode(
+-                                g_scanner, g_game_results[i].comm));
++                            power_mode_to_string(state_machine_get_mode(g_sm)));
+                     }
+                     dbus_manager_update_games(g_dbus, dbus_games, nr);
+                     for (int i = 0; i < nr; i++) {
+@@ -1559,6 +1481,8 @@
+     /* Apply initial state */
+     apply_initial_state();
+ 
++    if (g_dbus) dbus_manager_enable_system_profiles(g_dbus);
++
+     /* Run the main event loop */
+     int ret = event_loop();
+ 
+--- a/src/thermal.c
++++ b/src/thermal.c
+@@ -26,6 +26,7 @@
+     char sysfs_root[160];
+     int skin_index, skin_temp, skin_gear, skin_decision_temp;
+     bool skin_valid;
++    bool performance;
+     int nr_zones;
+     ThermalState current_state;
+     ThermalState pending_state;
+@@ -200,6 +201,10 @@
+ bool thermal_manager_skin_valid(const ThermalManager *tm) {
+     return tm && tm->skin_valid;
+ }
++void thermal_manager_set_performance(ThermalManager *tm, bool enabled) {
++    if (tm) tm->performance = enabled;
++}
++
+ int64_t thermal_manager_skin_cap(const ThermalManager *tm, int cluster) {
+     if (!tm || !tm->policy.skin.nr_gears) return 0;
+     if (cluster < -1 || cluster >= tm->policy.skin.nr_clusters) return 0;
+@@ -209,7 +214,11 @@
+     /* Missing sensor: minimum across all rows, even nonmonotonic stock tables. */
+     for (int i = start; i < end; i++) {
+         const ThermalGear *g = &tm->policy.skin.gears[i];
+-        int64_t value = cluster == -1 ? g->gpu_max_hz : g->cpu_max_hz[cluster];
++        /* Fault recovery always uses the strict ordinary table. */
++        bool performance = tm->performance && tm->skin_valid;
++        int64_t value = cluster == -1 ?
++            (performance ? g->performance_gpu_max_hz : g->gpu_max_hz) :
++            (performance ? g->performance_cpu_max_hz[cluster] : g->cpu_max_hz[cluster]);
+         if (value > 0 && (!cap || value < cap)) cap = value;
+     }
+     return cap;
+--- a/systemd/uperf-linux.service
++++ b/systemd/uperf-linux.service
+@@ -2,7 +2,7 @@
+ Description=Uperf-Linux Userspace Performance Scheduler
+ Documentation=https://github.com/code002-2/uperf-linux
+ After=dbus.service
+-Conflicts=power-profiles-daemon.service tuned.service tlp.service auto-cpufreq.service
++Conflicts=tuned.service tlp.service auto-cpufreq.service
+ 
+ [Service]
+ Type=dbus
+--- a/tests/system_profile_backend.c
++++ b/tests/system_profile_backend.c
+@@ -0,0 +1,21 @@
++/* Real uperf D-Bus implementation, without hardware writes. */
++#include "dbus_interface.h"
++#include <gio/gio.h>
++#include <string.h>
++static gboolean mode(const char *value, void *data) {
++    if (strcmp(value, "balance") && strcmp(value, "powersave") && strcmp(value, "performance"))
++        return FALSE;
++    dbus_manager_set_mode(data, value);
++    return TRUE;
++}
++int main(void) {
++    DbusManager *mgr = dbus_manager_new(G_BUS_TYPE_SYSTEM);
++    if (!mgr) return 1;
++    dbus_manager_set_mode_handler(mgr, mode, mgr);
++    dbus_manager_enable_system_profiles(mgr);
++    GMainLoop *loop = g_main_loop_new(NULL, FALSE);
++    g_main_loop_run(loop);
++    dbus_manager_free(mgr);
++    g_main_loop_unref(loop);
++    return 0;
++}
+--- a/tests/test_dbus_interface.c
++++ b/tests/test_dbus_interface.c
+@@ -93,11 +93,12 @@
+ static int reload_callback_count;
+ static int active_pid_callback_count;
+ 
+-static void on_set_mode(const char *mode, void *user_data) {
++static gboolean on_set_mode(const char *mode, void *user_data) {
+     DbusManager *manager = user_data;
+     assert(strcmp(mode, "performance") == 0);
+     mode_callback_count++;
+     dbus_manager_set_mode(manager, mode);
++    return TRUE;
+ }
+ 
+ static void on_mode_changed(GDBusConnection *connection, const gchar *sender,
+--- a/tests/test_skin_policy.c
++++ b/tests/test_skin_policy.c
+@@ -61,6 +61,12 @@
+     CHECK(thermal_manager_get_max_temp(tm) == 50000); // no mixing ADC with die thresholds
+     CHECK(thermal_manager_skin_valid(tm)); CHECK(thermal_manager_skin_status(tm) == 3);
+     CHECK(thermal_manager_skin_cap(tm, 0) == 1862400000LL);
++    thermal_manager_set_performance(tm, true);
++    CHECK(thermal_manager_skin_cap(tm, 0) == 0);
++    CHECK(thermal_manager_skin_cap(tm, 1) == 0);
++    CHECK(thermal_manager_skin_status(tm) == 3); // switching mode preserves hysteresis
++    thermal_manager_set_performance(tm, false);
++    CHECK(thermal_manager_skin_cap(tm, 0) == 1862400000LL);
+     put(root, 80, "temp", "45000\n"); thermal_manager_update(tm);
+     CHECK(thermal_manager_skin_status(tm) == 10);
+     CHECK(thermal_manager_skin_cap(tm, -1) == 779000000);
+@@ -74,6 +80,7 @@
+     CHECK(thermal_manager_skin_status(tm) == 3);
+     put(root, 80, "temp", "invalid\n"); thermal_manager_update(tm);
+     CHECK(!thermal_manager_skin_valid(tm));
++    thermal_manager_set_performance(tm, true);
+     CHECK(thermal_manager_skin_cap(tm, 0) == 883200000);
+     CHECK(thermal_manager_skin_cap(tm, 1) == 998400000);
+     CHECK(thermal_manager_skin_cap(tm, -1) == 342000000);
+--- a/tests/test_system_profiles.py
++++ b/tests/test_system_profiles.py
+@@ -0,0 +1,91 @@
++#!/usr/bin/python3
++"""Real PPD + real uperf D-Bus, private bus, mocked authorization, no sysfs writes."""
++import os
++import subprocess
++import sys
++import tempfile
++import time
++import unittest
++import dbus
++import dbusmock
++
++PPD, BACKEND = sys.argv[1:3]
++del sys.argv[1:3]
++P = "org.freedesktop.UPower.PowerProfiles"
++U = "org.uperflinux.Daemon"
++PROPS = "org.freedesktop.DBus.Properties"
++
++class Profiles(dbusmock.DBusTestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.start_system_bus()
++
++    def launch(self, args):
++        log = tempfile.TemporaryFile(mode="w+")
++        proc = subprocess.Popen(args, stdout=log, stderr=log)
++        def cleanup():
++            if proc.poll() is None:
++                proc.terminate()
++                proc.wait(timeout=10)
++            log.seek(0)
++            print(log.read())
++            log.close()
++        self.addCleanup(cleanup)
++        return proc
++
++    def wait_for(self, check):
++        deadline = time.monotonic() + 15
++        while time.monotonic() < deadline:
++            try:
++                if check(): return
++            except dbus.DBusException:
++                pass
++            time.sleep(0.05)
++        self.fail("timed out waiting for profile state")
++
++    def test_profiles(self):
++        polkit, obj = self.spawn_server_template("polkitd", {}, stdout=subprocess.DEVNULL)
++        self.addCleanup(polkit.wait)
++        self.addCleanup(polkit.terminate)
++        obj.SetAllowed([P + ".switch-profile", P + ".hold-profile",
++                        "org.uperflinux.control"], dbus_interface=dbusmock.MOCK_IFACE)
++        self.bus = self.get_dbus(True)
++        backend = self.launch([BACKEND])
++        self.wait_for(lambda: self.bus.name_has_owner(U))
++        ppd = self.launch([PPD, "--disable-logind", "--block-driver=platform_profile",
++                           "--block-driver=intel_pstate", "--block-driver=amd_pstate"])
++        self.wait_for(lambda: self.bus.name_has_owner(P))
++        up = self.bus.get_object(U, "/org/uperflinux/Daemon", introspect=False)
++        pp = self.bus.get_object(P, "/org/freedesktop/UPower/PowerProfiles", introspect=False)
++        getp = lambda name: self.bus.get_object(P, "/org/freedesktop/UPower/PowerProfiles", introspect=False).Get(P, name, dbus_interface=PROPS)
++        mode = lambda: self.bus.get_object(U, "/org/uperflinux/Daemon", introspect=False).Get(U, "CurrentMode", dbus_interface=PROPS)
++        def selected(profile, expected):
++            self.bus.get_object(P, "/org/freedesktop/UPower/PowerProfiles", introspect=False).Set(P, "ActiveProfile", dbus.String(profile, variant_level=1), dbus_interface=PROPS)
++            self.wait_for(lambda: getp("ActiveProfile") == profile and mode() == expected)
++        self.wait_for(lambda: any(x.get("CpuDriver") == "uperf" for x in getp("Profiles")))
++        for profile, expected in [("balanced", "balance"), ("performance", "performance"),
++                                  ("power-saver", "powersave"), ("balanced", "balance")]:
++            selected(profile, expected)
++        with self.assertRaises(dbus.DBusException):
++            up.ApplySystemProfile("performance", dbus_interface=U)
++        self.assertTrue(up.SetMode("performance", dbus_interface=U, timeout=15))
++        self.wait_for(lambda: getp("ActiveProfile") == "performance" and mode() == "performance")
++        self.assertFalse(up.SetMode("fast", dbus_interface=U))
++        self.assertFalse(up.SetGameMode(123, "test", "powersave", dbus_interface=U))
++        cookie = pp.HoldProfile("power-saver", "test", "uperf-test", dbus_interface=P)
++        self.wait_for(lambda: mode() == "powersave")
++        pp.ReleaseProfile(cookie, dbus_interface=P)
++        self.wait_for(lambda: mode() == "performance")
++        backend.terminate(); backend.wait(timeout=10)
++        self.wait_for(lambda: getp("PerformanceDegraded") == "backend-unavailable")
++        backend = self.launch([BACKEND])
++        self.wait_for(lambda: mode() == "performance" and getp("PerformanceDegraded") == "")
++        ppd.terminate(); ppd.wait(timeout=10)
++        self.wait_for(lambda: mode() == "balance")
++        ppd = self.launch([PPD, "--disable-logind", "--block-driver=platform_profile",
++                           "--block-driver=intel_pstate", "--block-driver=amd_pstate"])
++        self.wait_for(lambda: getp("ActiveProfile") == "performance" and mode() == "performance")
++        selected("balanced", "balance")
++
++if __name__ == "__main__":
++    unittest.main()

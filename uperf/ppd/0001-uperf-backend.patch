@@ -1,0 +1,151 @@
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -91,6 +91,7 @@
+   'ppd-action-trickle-charge.c',
+   'ppd-action-amdgpu-panel-power.c',
+   'ppd-action-amdgpu-dpm.c',
++  'ppd-driver-uperf.c',
+   'ppd-driver-intel-pstate.c',
+   'ppd-driver-amd-pstate.c',
+   'ppd-driver-platform-profile.c',
+--- a/src/power-profiles-daemon.c
++++ b/src/power-profiles-daemon.c
+@@ -144,6 +144,7 @@
+ #include "ppd-driver-intel-pstate.h"
+ #include "ppd-driver-amd-pstate.h"
+ #include "ppd-driver-fake.h"
++#include "ppd-driver-uperf.h"
+ 
+ typedef GType (*GTypeGetFunc) (void);
+ 
+@@ -151,6 +152,7 @@
+   /* Hardware specific profile drivers */
+   ppd_driver_fake_get_type,
+   ppd_driver_platform_profile_get_type,
++  ppd_driver_uperf_get_type,
+   ppd_driver_intel_pstate_get_type,
+   ppd_driver_amd_pstate_get_type,
+ 
+--- a/src/ppd-driver-uperf.c
++++ b/src/ppd-driver-uperf.c
+@@ -0,0 +1,112 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Iceland: delegate cpufreq/devfreq and thermal policy to uperf. PPD retains
++ * profile persistence, desktop ABI, Polkit and profile-hold arbitration.
++ */
++#include "ppd-driver-uperf.h"
++#include <gio/gio.h>
++
++#define UPERF_NAME "org.uperflinux.Daemon"
++#define UPERF_PATH "/org/uperflinux/Daemon"
++
++struct _PpdDriverUperf {
++  PpdDriverCpu parent_instance;
++  GDBusConnection *bus;
++  guint watch;
++  PpdProfile active;
++};
++G_DEFINE_TYPE (PpdDriverUperf, ppd_driver_uperf, PPD_TYPE_DRIVER_CPU)
++
++static gboolean
++apply (PpdDriverUperf *self, PpdProfile profile, GError **error)
++{
++  g_autoptr(GVariant) reply = NULL;
++  gboolean accepted = FALSE;
++  reply = g_dbus_connection_call_sync (self->bus, UPERF_NAME, UPERF_PATH, UPERF_NAME,
++    "ApplySystemProfile", g_variant_new ("(s)", ppd_profile_to_str (profile)),
++    G_VARIANT_TYPE ("(b)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 5000, NULL, error);
++  if (!reply)
++    return FALSE;
++  g_variant_get (reply, "(b)", &accepted);
++  if (!accepted)
++    g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_FAILED, "uperf rejected profile");
++  return accepted;
++}
++
++static gboolean
++activate (PpdDriver *driver, PpdProfile profile, PpdProfileActivationReason reason, GError **error)
++{
++  PpdDriverUperf *self = PPD_DRIVER_UPERF (driver);
++  if (!apply (self, profile, error))
++    return FALSE;
++  self->active = profile;
++  g_object_set (self, "performance-degraded", NULL, NULL);
++  return TRUE;
++}
++
++static void
++appeared (GDBusConnection *bus, const char *name, const char *owner, gpointer data)
++{
++  PpdDriverUperf *self = data;
++  g_autoptr(GError) error = NULL;
++  /* Restore the accepted system profile after a uperf restart. No polling. */
++  if (!apply (self, self->active, &error)) {
++    g_warning ("uperf profile restore failed: %s", error->message);
++    g_object_set (self, "performance-degraded", "backend-unavailable", NULL);
++  } else {
++    g_object_set (self, "performance-degraded", NULL, NULL);
++  }
++}
++
++static void
++vanished (GDBusConnection *bus, const char *name, gpointer data)
++{
++  g_object_set (data, "performance-degraded", "backend-unavailable", NULL);
++}
++
++static PpdProbeResult
++probe (PpdDriver *driver)
++{
++  PpdDriverUperf *self = PPD_DRIVER_UPERF (driver);
++  /* This marker belongs to the Iceland integration package, not generic PPD. */
++  if (!g_file_test ("/usr/share/uperf-linux/system-profiles", G_FILE_TEST_EXISTS))
++    return PPD_PROBE_RESULT_FAIL;
++  self->bus = g_bus_get_sync (G_BUS_TYPE_SYSTEM, NULL, NULL);
++  if (!self->bus)
++    return PPD_PROBE_RESULT_FAIL;
++  self->watch = g_bus_watch_name_on_connection (self->bus, UPERF_NAME,
++    G_BUS_NAME_WATCHER_FLAGS_NONE, appeared, vanished, self, NULL);
++  return PPD_PROBE_RESULT_SUCCESS;
++}
++
++static void
++finalize (GObject *object)
++{
++  PpdDriverUperf *self = PPD_DRIVER_UPERF (object);
++  if (self->watch)
++    g_bus_unwatch_name (self->watch);
++  g_clear_object (&self->bus);
++  G_OBJECT_CLASS (ppd_driver_uperf_parent_class)->finalize (object);
++}
++
++static GObject *
++constructor (GType type, guint count, GObjectConstructParam *params)
++{
++  GObject *object = G_OBJECT_CLASS (ppd_driver_uperf_parent_class)->constructor (type, count, params);
++  g_object_set (object, "driver-name", "uperf", "profiles", PPD_PROFILE_ALL, NULL);
++  return object;
++}
++
++static void
++ppd_driver_uperf_class_init (PpdDriverUperfClass *klass)
++{
++  G_OBJECT_CLASS (klass)->constructor = constructor;
++  G_OBJECT_CLASS (klass)->finalize = finalize;
++  PPD_DRIVER_CLASS (klass)->probe = probe;
++  PPD_DRIVER_CLASS (klass)->activate_profile = activate;
++}
++
++static void
++ppd_driver_uperf_init (PpdDriverUperf *self)
++{
++  self->active = PPD_PROFILE_BALANCED;
++}
+--- a/src/ppd-driver-uperf.h
++++ b/src/ppd-driver-uperf.h
+@@ -0,0 +1,5 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later */
++#pragma once
++#include "ppd-driver-cpu.h"
++#define PPD_TYPE_DRIVER_UPERF (ppd_driver_uperf_get_type ())
++G_DECLARE_FINAL_TYPE (PpdDriverUperf, ppd_driver_uperf, PPD, DRIVER_UPERF, PpdDriverCpu)

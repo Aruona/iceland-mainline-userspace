@@ -1,0 +1,804 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -267,6 +267,11 @@
+     add_test(NAME game_scanner COMMAND test_game_scanner)
+     add_test(NAME perapp_config COMMAND test_perapp_config)
+     add_test(NAME thermal COMMAND test_thermal)
++    add_executable(test_skin_policy tests/test_skin_policy.c src/thermal.c
++        src/config_parser.c src/frequency_controller.c src/power_model.c src/log.c)
++    target_include_directories(test_skin_policy PRIVATE src/include)
++    target_link_libraries(test_skin_policy PRIVATE PkgConfig::JSONC m pthread)
++    add_test(NAME skin_policy COMMAND test_skin_policy ${CMAKE_CURRENT_SOURCE_DIR}/config/iceland.json)
+     add_test(NAME input_monitor COMMAND test_input_monitor)
+     add_test(NAME heavyload_detector COMMAND test_heavyload_detector)
+     add_test(NAME task_scheduler COMMAND test_task_scheduler)
+--- a/config/dbus-interface.xml
++++ b/config/dbus-interface.xml
+@@ -86,6 +86,11 @@
+       <arg direction="out" type="b" name="success"/>
+     </method>
+ 
++    <!-- Shell estimate is distinct from the SoC maximum. -->
++    <property name="SkinTemperature" type="i" access="read"><annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/></property>
++    <property name="SkinGear" type="i" access="read"><annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/></property>
++    <property name="SkinSensorValid" type="b" access="read"><annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="false"/></property>
++
+     <method name="SetManualFreq">
+       <arg direction="in" type="i" name="cluster"/>
+       <arg direction="in" type="x" name="freq_hz"/>
+--- a/src/cli.c
++++ b/src/cli.c
+@@ -119,6 +119,13 @@
+     if (temperature > 0)
+         printf("Max temperature: %.1f C\n", temperature / 1000.0);
+     printf("\n");
++    gint skin_temp, skin_gear;
++    gboolean skin_valid;
++    if (g_variant_lookup(properties, "SkinTemperature", "i", &skin_temp) &&
++        g_variant_lookup(properties, "SkinGear", "i", &skin_gear) &&
++        g_variant_lookup(properties, "SkinSensorValid", "b", &skin_valid))
++        printf("Shell temperature: %.1f C, gear %d, sensor %s\n", skin_temp / 1000.0,
++               skin_gear, skin_valid ? "valid" : "unavailable (fail-safe)");
+     print_frequencies(properties);
+ 
+     GVariant *games = g_variant_lookup_value(
+@@ -255,6 +262,13 @@
+     GVariant *properties = get_all_properties(connection);
+     g_object_unref(connection);
+     if (!properties) return 1;
++    gint skin_temp, skin_gear;
++    gboolean skin_valid;
++    if (g_variant_lookup(properties, "SkinTemperature", "i", &skin_temp) &&
++        g_variant_lookup(properties, "SkinGear", "i", &skin_gear) &&
++        g_variant_lookup(properties, "SkinSensorValid", "b", &skin_valid))
++        printf("Shell temperature: %.1f C, gear %d, sensor %s\n", skin_temp / 1000.0,
++               skin_gear, skin_valid ? "valid" : "unavailable (fail-safe)");
+     print_frequencies(properties);
+     g_variant_unref(properties);
+     return 0;
+--- a/src/config_parser.c
++++ b/src/config_parser.c
+@@ -893,6 +893,61 @@
+     return 0;
+ }
+ 
++/* Fail closed on malformed thermal policy: never silently turn a cap into 0. */
++static int skin_integer(struct json_object *obj, const char *key, int64_t *out) {
++    struct json_object *v;
++    if (!json_object_object_get_ex(obj, key, &v) ||
++        !json_object_is_type(v, json_type_int)) return -1;
++    *out = json_object_get_int64(v);
++    return 0;
++}
++
++static int parse_skin_policy(struct json_object *modules, Config *cfg) {
++    struct json_object *thermal, *skin, *zone, *gears;
++    if (!json_object_object_get_ex(modules, "thermal", &thermal) ||
++        !json_object_object_get_ex(thermal, "skin", &skin)) return 0;
++    if (!json_object_is_type(skin, json_type_object) ||
++        !json_object_object_get_ex(skin, "zone", &zone) ||
++        !json_object_is_type(zone, json_type_string) ||
++        !json_object_object_get_ex(skin, "gears", &gears) ||
++        !json_object_is_type(gears, json_type_array)) return -1;
++    ThermalSkinPolicy *p = &cfg->thermal.skin;
++    const char *name = json_object_get_string(zone);
++    size_t n = json_object_array_length(gears);
++    if (!name[0] || strlen(name) >= sizeof(p->zone) || n == 0 || n > THERMAL_MAX_GEARS)
++        return -1;
++    snprintf(p->zone, sizeof(p->zone), "%s", name);
++    p->nr_gears = (int)n;
++    p->nr_clusters = cfg->cpu.nr_clusters;
++    for (size_t i = 0; i < n; i++) {
++        struct json_object *row = json_object_array_get_idx(gears, i), *cpus;
++        ThermalGear *g = &p->gears[i];
++        int64_t rise, down, status;
++        if (skin_integer(row, "rise_temp", &rise) < 0 ||
++            skin_integer(row, "down_temp", &down) < 0 ||
++            skin_integer(row, "status", &status) < 0 ||
++            skin_integer(row, "gpu_max_hz", &g->gpu_max_hz) < 0 ||
++            !json_object_object_get_ex(row, "cpu_max_hz", &cpus) ||
++            !json_object_is_type(cpus, json_type_array) ||
++            json_object_array_length(cpus) != (size_t)p->nr_clusters)
++            return -1;
++        if (rise < -40000 || rise > 150000 || down < -40000 || down >= rise ||
++            status < -1 || status > 100 || g->gpu_max_hz < 0 || g->gpu_max_hz > 10000000000LL)
++            return -1;
++        g->rise_temp = (int)rise; g->down_temp = (int)down; g->status = (int)status;
++        if (i && (g->rise_temp <= p->gears[i-1].rise_temp ||
++                  g->down_temp <= p->gears[i-1].down_temp ||
++                  g->status <= p->gears[i-1].status)) return -1;
++        for (int c = 0; c < p->nr_clusters; c++) {
++            struct json_object *v = json_object_array_get_idx(cpus, c);
++            if (!json_object_is_type(v, json_type_int)) return -1;
++            g->cpu_max_hz[c] = json_object_get_int64(v);
++            if (g->cpu_max_hz[c] < 0 || g->cpu_max_hz[c] > 10000000000LL) return -1;
++        }
++    }
++    return 0;
++}
++
+ /* ----------------------------------------------------------------
+  * Main entry: config_load
+  * ---------------------------------------------------------------- */
+@@ -963,6 +1018,10 @@
+     if (resolve_power_model_cpumasks(cfg) < 0) goto err;
+     if (parse_presets(root, cfg) < 0)            goto err;
+     if (parse_initials(root, cfg) < 0)           goto err;
++    if (parse_skin_policy(modules_obj, cfg) < 0) {
++        log_error("Invalid thermal skin table");
++        goto err;
++    }
+ 
+     json_object_put(root);
+     log_info("Config loaded: %s by %s (%d clusters, %d knobs, %d rules, "
+--- a/src/dbus_interface.c
++++ b/src/dbus_interface.c
+@@ -42,6 +42,8 @@
+     /* Thermal state */
+     int                max_temp_millidegC;
+     char               thermal_state_str[32];
++    int skin_temp, skin_gear;
++    gboolean skin_valid;
+ 
+     /* Mode change handler */
+     DbusSetModeFunc    set_mode_cb;
+@@ -117,6 +119,9 @@
+     "    <property name=\"MaxTemperature\" type=\"i\" access=\"read\">\n"
+     "      <annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"false\"/>\n"
+     "    </property>\n"
++    "    <property name=\"SkinTemperature\" type=\"i\" access=\"read\"><annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"false\"/></property>\n"
++    "    <property name=\"SkinGear\" type=\"i\" access=\"read\"><annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"false\"/></property>\n"
++    "    <property name=\"SkinSensorValid\" type=\"b\" access=\"read\"><annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"false\"/></property>\n"
+     "    <property name=\"ThermalState\" type=\"s\" access=\"read\">\n"
+     "      <annotation name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=\"false\"/>\n"
+     "    </property>\n"
+@@ -637,6 +642,9 @@
+     }
+     if (strcmp(property_name, "MaxTemperature") == 0)
+         return on_get_max_temperature(mgr);
++    if (strcmp(property_name, "SkinTemperature") == 0) return g_variant_new_int32(mgr->skin_temp);
++    if (strcmp(property_name, "SkinGear") == 0) return g_variant_new_int32(mgr->skin_gear);
++    if (strcmp(property_name, "SkinSensorValid") == 0) return g_variant_new_boolean(mgr->skin_valid);
+     if (strcmp(property_name, "ThermalState") == 0)
+         return on_get_thermal_state(mgr);
+     if (strcmp(property_name, "BoostEnabled") == 0)
+@@ -1101,3 +1109,8 @@
+     if (cluster < -1 || cluster > 3) return 0;
+     return mgr->manual_freq[cluster + 1];
+ }
++
++void dbus_manager_set_skin_state(DbusManager *mgr, int temp, int gear, gboolean valid) {
++    if (!mgr) return;
++    mgr->skin_temp = temp; mgr->skin_gear = gear; mgr->skin_valid = valid;
++}
+--- a/src/frequency_controller.c
++++ b/src/frequency_controller.c
+@@ -100,3 +100,13 @@
+     *maximum = clamp_frequency(*maximum, hardware_min, ceiling);
+     *minimum = clamp_frequency(*minimum, hardware_min, *maximum);
+ }
++
++int64_t frequency_controller_floor_opp(int64_t ceiling, const int64_t *opps,
++                                       size_t count, int64_t hardware_min) {
++    if (!opps || !count) return ceiling < hardware_min ? hardware_min : ceiling;
++    int64_t selected = hardware_min;
++    for (size_t i = 0; i < count; i++)
++        if (opps[i] >= hardware_min && opps[i] <= ceiling && opps[i] > selected)
++            selected = opps[i];
++    return selected;
++}
+--- a/src/include/config.h
++++ b/src/include/config.h
+@@ -4,8 +4,9 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include "power_model.h"
++#include "thermal.h"
+ 
+-#define MAX_CLUSTERS     4
++#define MAX_CLUSTERS     THERMAL_MAX_CLUSTERS
+ #define MAX_CPUS         64
+ #define MAX_CPU_MASK_GROUPS 8
+ #define MAX_AFFINITY_PROFILES 16
+@@ -259,6 +260,7 @@
+     int throttle_temp;
+     int critical_temp;
+     int recovery_temp;
++    ThermalSkinPolicy skin;
+ } ThermalConfig;
+ 
+ /* Full config — the union of all module configs + presets */
+--- a/src/include/dbus_interface.h
++++ b/src/include/dbus_interface.h
+@@ -153,6 +153,8 @@
+ void dbus_manager_set_thermal_state(DbusManager *mgr, int max_temp_millidegC,
+                                      const char *state_str);
+ 
++void dbus_manager_set_skin_state(DbusManager *mgr, int temp, int gear, gboolean valid);
++
+ /* Set per-app mode for a detected game process. */
+ void dbus_manager_set_game_mode(DbusManager *mgr, pid_t pid, const char *app_name,
+                                  const char *mode);
+--- a/src/include/frequency_controller.h
++++ b/src/include/frequency_controller.h
+@@ -23,6 +23,10 @@
+                                          int64_t *minimum_hz,
+                                          int64_t *maximum_hz);
+ 
++/* Round an upper bound DOWN to an available OPP, with hardware minimum floor. */
++int64_t frequency_controller_floor_opp(int64_t ceiling, const int64_t *opps,
++                                       size_t count, int64_t hardware_min);
++
+ /* Apply a shared thermal ceiling to automatic/manual CPU and GPU requests. */
+ void frequency_controller_apply_thermal_limit(float reduction,
+                                                int64_t hardware_min,
+--- a/src/include/thermal.h
++++ b/src/include/thermal.h
+@@ -5,7 +5,8 @@
+ #include <stdbool.h>
+ 
+ /* Maximum number of thermal zones we monitor */
+-#define THERMAL_MAX_ZONES 64
++#define THERMAL_MAX_CLUSTERS 4
++#define THERMAL_MAX_GEARS 32
+ 
+ /* Maximum length of a thermal zone name */
+ #define THERMAL_NAME_LEN 64
+@@ -30,6 +31,20 @@
+     bool valid;                  /* true if temperature read succeeded */
+ } ThermalZone;
+ 
++/* Stock shell-temperature table. Frequencies are Hz, 0 means no cap.
++ * CPU arrays follow powerModel order, which is resolved to exact policy masks. */
++typedef struct {
++    int rise_temp, down_temp, status;
++    int64_t cpu_max_hz[THERMAL_MAX_CLUSTERS];
++    int64_t gpu_max_hz;
++} ThermalGear;
++
++typedef struct {
++    char zone[THERMAL_NAME_LEN];
++    int nr_gears, nr_clusters;
++    ThermalGear gears[THERMAL_MAX_GEARS];
++} ThermalSkinPolicy;
++
+ /* Thermal policy thresholds (configurable) */
+ typedef struct {
+     /* Temperature limits in millidegrees C (e.g., 70000 = 70°C) */
+@@ -37,6 +52,7 @@
+     int throttle_temp;   /* Throttle threshold — reduce CPU/GPU frequency */
+     int critical_temp;   /* Critical threshold — strongest frequency reduction */
+     int recovery_temp;   /* Recovery threshold — restore normal operation */
++    ThermalSkinPolicy skin;
+ } ThermalPolicy;
+ 
+ /* Thermal state */
+@@ -64,6 +80,15 @@
+  * Returns number of zones found, or -1 on error. */
+ int thermal_manager_discover_zones(ThermalManager *tm);
+ 
++/* Alternate sysfs root for fixture tests; daemon uses the standard root. */
++int thermal_manager_discover_at(ThermalManager *tm, const char *root);
++int thermal_skin_next_gear(const ThermalSkinPolicy *policy, int current,
++                          int previous_decision_temp, int temp);
++int thermal_manager_skin_temp(const ThermalManager *tm);
++int thermal_manager_skin_status(const ThermalManager *tm);
++bool thermal_manager_skin_valid(const ThermalManager *tm);
++int64_t thermal_manager_skin_cap(const ThermalManager *tm, int cluster);
++
+ /* Read temperatures from all discovered zones.
+  * Returns the current ThermalState. */
+ ThermalState thermal_manager_update(ThermalManager *tm);
+--- a/src/main.c
++++ b/src/main.c
+@@ -56,6 +56,8 @@
+     gint64 requested_max_hz;
+     gint64 unit_hz;
+     uint64_t cpu_mask;
++    int64_t opps[128];
++    size_t nr_opps;
+     bool manual_active;
+     bool modified;
+     bool automatic_disabled;
+@@ -270,6 +272,28 @@
+     return true;
+ }
+ 
++static void read_target_opps(ManualFreqTarget *target) {
++    if (!target->valid) return;
++    const char *slash = strrchr(target->min_path, '/');
++    if (!slash) return;
++    char path[MAX_PATH_LEN];
++    snprintf(path, sizeof(path), "%.*s/%s", (int)(slash - target->min_path),
++             target->min_path, target->unit_hz == 1000 ?
++             "scaling_available_frequencies" : "available_frequencies");
++    char *data = sysfs_reader_read(path);
++    if (!data) return;
++    char *cursor = data, *end;
++    while (*cursor && target->nr_opps < G_N_ELEMENTS(target->opps)) {
++        errno = 0;
++        int64_t value = g_ascii_strtoll(cursor, &end, 10);
++        if (errno || end == cursor) break;
++        if (value > 0 && value <= INT64_MAX / target->unit_hz)
++            target->opps[target->nr_opps++] = value * target->unit_hz;
++        cursor = end;
++    }
++    free(data);
++}
++
+ static void discover_manual_frequency_targets(void) {
+     memset(g_manual_cpu, 0, sizeof(g_manual_cpu));
+     memset(&g_manual_gpu, 0, sizeof(g_manual_gpu));
+@@ -382,6 +406,8 @@
+                                  NULL, min_hz, max_hz, 1);
+     }
+ 
++    for (int i = 0; i < g_nr_cpu_targets; i++) read_target_opps(&g_manual_cpu[i]);
++    read_target_opps(&g_manual_gpu);
+     bool frequency_state_ready = prepare_frequency_state();
+ 
+     for (int i = 0; topology_matches && i < g_nr_cpu_targets; i++) {
+@@ -481,6 +507,14 @@
+     frequency_controller_apply_thermal_limit(reduction,
+         target->hardware_min_hz, target->hardware_max_hz,
+         &limited_min, &limited_max);
++    if (!g_restoring_frequencies) {
++        int cluster = target == &g_manual_gpu ? -1 : (int)(target - g_manual_cpu);
++        int64_t skin_cap = thermal_manager_skin_cap(g_thermal, cluster);
++        if (skin_cap > 0) limited_max = MIN(limited_max, skin_cap);
++        limited_max = frequency_controller_floor_opp(limited_max, target->opps,
++            target->nr_opps, target->hardware_min_hz);
++        limited_min = MIN(limited_min, limited_max);
++    }
+     if (!write_target_limits_raw(target, limited_min, limited_max)) return FALSE;
+     target->requested_min_hz = requested_min;
+     target->requested_max_hz = requested_max;
+@@ -958,6 +992,7 @@
+         .throttle_temp = config->thermal.throttle_temp,
+         .critical_temp = config->thermal.critical_temp,
+         .recovery_temp = config->thermal.recovery_temp,
++        .skin = config->thermal.skin,
+     };
+     ThermalManager *manager = thermal_manager_new(&policy);
+     if (!manager) return NULL;
+@@ -965,7 +1000,8 @@
+     if (zones > 0)
+         log_info("Thermal manager initialized with %d zone(s)", zones);
+     else
+-        log_warn("No thermal zones discovered — thermal throttling disabled");
++        log_warn("No thermal zones discovered — applying fail-safe limits");
++    thermal_manager_update(manager);
+     return manager;
+ }
+ 
+@@ -994,6 +1030,16 @@
+ 
+     InputMonitor *next_input = create_input_monitor(&next_config);
+     ThermalManager *next_thermal = create_thermal_manager(&next_config);
++    if (next_config.thermal.enable && !next_thermal) {
++        input_monitor_free(next_input);
++        sysfs_writer_free(next_writer);
++        state_machine_free(next_sm);
++        config_free(&next_config);
++        log_error("Cannot allocate thermal manager; keeping active config");
++        return FALSE;
++    }
++    state_machine_apply_thermal_reduction(next_sm,
++        thermal_manager_get_reduction_factor(next_thermal));
+     pid_t active_pid =
+         task_scheduler_get_requested_active_pid(g_task_scheduler);
+ 
+@@ -1130,8 +1176,15 @@
+             if (g_thermal && (last_thermal_update_us == 0 ||
+                 thermal_now_us - last_thermal_update_us >= 250000)) {
+                 last_thermal_update_us = thermal_now_us;
+-                int nr_zones = thermal_manager_zone_count(g_thermal);
+-                if (nr_zones > 0) {
++                if (thermal_manager_zone_count(g_thermal) == 0 ||
++                    (g_config.thermal.skin.nr_gears && !thermal_manager_skin_valid(g_thermal))) {
++                    static gint64 last_discovery_us;
++                    if (thermal_now_us - last_discovery_us >= 5000000) {
++                        thermal_manager_discover_zones(g_thermal);
++                        last_discovery_us = thermal_now_us;
++                    }
++                }
++                {
+                     ThermalState tstate = thermal_manager_update(g_thermal);
+                     float reduction = thermal_manager_get_reduction_factor(g_thermal);
+                     float old_reduction =
+@@ -1163,6 +1216,10 @@
+                                 "normal");
+                         }
+                     }
++                    if (g_dbus) dbus_manager_set_skin_state(g_dbus,
++                        thermal_manager_skin_temp(g_thermal),
++                        thermal_manager_skin_status(g_thermal),
++                        thermal_manager_skin_valid(g_thermal));
+                     /* Revisit manual CPU targets and GPU limits as well as
+                      * the automatic CPU path, on heating and cooling. */
+                     reapply_thermal_limits();
+@@ -1492,6 +1549,12 @@
+ 
+     /* Initialize thermal manager from the selected device config. */
+     g_thermal = create_thermal_manager(&g_config);
++    if (g_config.thermal.enable && !g_thermal) {
++        log_fatal("Cannot allocate required thermal manager");
++        return EXIT_FAILURE;
++    }
++    state_machine_apply_thermal_reduction(g_sm,
++        thermal_manager_get_reduction_factor(g_thermal));
+ 
+     /* Apply initial state */
+     apply_initial_state();
+--- a/src/thermal.c
++++ b/src/thermal.c
+@@ -22,7 +22,10 @@
+ /* Internal thermal manager state */
+ struct ThermalManager {
+     ThermalPolicy policy;
+-    ThermalZone zones[THERMAL_MAX_ZONES];
++    ThermalZone *zones;
++    char sysfs_root[160];
++    int skin_index, skin_temp, skin_gear, skin_decision_temp;
++    bool skin_valid;
+     int nr_zones;
+     ThermalState current_state;
+     ThermalState pending_state;
+@@ -77,6 +80,8 @@
+     }
+ 
+     tm->nr_zones = 0;
++    tm->skin_index = -1;
++    tm->skin_gear = -1;
+     tm->current_state = THERMAL_NORMAL;
+     tm->pending_state = THERMAL_NORMAL;
+     tm->pending_since_ms = -1;
+@@ -91,81 +96,123 @@
+ void thermal_manager_free(ThermalManager *tm) {
+     if (!tm) return;
+     log_debug("ThermalManager destroyed (%d zones)", tm->nr_zones);
++    free(tm->zones);
+     free(tm);
+ }
+ 
+ int thermal_manager_discover_zones(ThermalManager *tm) {
+-    if (!tm) return -1;
++    return thermal_manager_discover_at(tm, "/sys/class/thermal");
++}
+ 
+-    DIR *dir = opendir("/sys/class/thermal/thermal_zone0");
+-    if (!dir) {
+-        log_warn("thermal: no thermal zones found (not running on kernel with thermal framework)");
+-        return 0;
++int thermal_manager_discover_at(ThermalManager *tm, const char *root) {
++    if (!tm || !root || strlen(root) >= sizeof(tm->sysfs_root)) return -1;
++    snprintf(tm->sysfs_root, sizeof(tm->sysfs_root), "%s", root);
++    free(tm->zones);
++    tm->zones = NULL;
++    tm->nr_zones = 0;
++    tm->skin_index = -1;
++    DIR *dir = opendir(root);
++    if (!dir) return -1;
++    struct dirent *ent;
++    while ((ent = readdir(dir))) {
++        if (strncmp(ent->d_name, "thermal_zone", 12) != 0) continue;
++        char *end;
++        long id = strtol(ent->d_name + 12, &end, 10);
++        if (end == ent->d_name + 12 || *end || id < 0 || id > 100000) continue;
++        char path[MAX_PATH_LEN], type[THERMAL_NAME_LEN];
++        snprintf(path, sizeof(path), "%s/thermal_zone%ld/type", root, id);
++        if (read_line(path, type, sizeof(type)) < 0) continue;
++        ThermalZone *zones = realloc(tm->zones, (tm->nr_zones + 1) * sizeof(*zones));
++        if (!zones) { closedir(dir); return -1; }
++        tm->zones = zones;
++        ThermalZone *zone = &zones[tm->nr_zones];
++        memset(zone, 0, sizeof(*zone));
++        zone->id = (int)id;
++        snprintf(zone->type, sizeof(zone->type), "%s", type);
++        zone->zone_type = classify_zone(type);
++        if (tm->policy.skin.nr_gears && !strcmp(type, tm->policy.skin.zone))
++            tm->skin_index = tm->nr_zones;
++        tm->nr_zones++;
+     }
+     closedir(dir);
++    log_info("thermal: discovered %d zones; shell sensor %s %s", tm->nr_zones,
++             tm->policy.skin.zone, tm->skin_index >= 0 ? "found" : "unavailable");
++    return tm->nr_zones;
++}
+ 
+-    tm->nr_zones = 0;
+-
+-    /* Scan /sys/class/thermal/thermal_zoneN/ */
+-    DIR *thermal_dir = opendir("/sys/class/thermal");
+-    if (!thermal_dir) {
+-        log_error("thermal: cannot open /sys/class/thermal: %s", strerror(errno));
+-        return -1;
++/* Horae onShellTempChanged: independent rising/falling tables. An exact
++ * falling threshold keeps its own row; crossing below it selects the preceding
++ * row. The previous decision temperature changes only on a table evaluation. */
++int thermal_skin_next_gear(const ThermalSkinPolicy *p, int current,
++                          int previous_decision_temp, int temp) {
++    if (!p || p->nr_gears <= 0) return -1;
++    int last = p->nr_gears - 1;
++    if (current < 0 || current > last) {
++        for (int i = last; i > 0; i--)
++            if (temp >= p->gears[i].rise_temp) return i;
++        return 0;
+     }
++    /* Repeated samples on a falling boundary must not reverse direction. */
++    if (temp == previous_decision_temp) return current;
++    if (current == last && temp >= p->gears[last].down_temp) return last;
++    if (current == 0 && temp <= p->gears[0].down_temp) return 0;
++    if (current < last && temp < p->gears[current + 1].rise_temp &&
++        temp > p->gears[current].down_temp) return current;
++    bool rising = temp >= previous_decision_temp;
++    for (int i = last; i > 0; i--) {
++        int threshold = rising ? p->gears[i].rise_temp : p->gears[i].down_temp;
++        if (temp >= threshold) return i;
++    }
++    return 0;
++}
+ 
+-    struct dirent *ent;
+-    while ((ent = readdir(thermal_dir)) != NULL && tm->nr_zones < THERMAL_MAX_ZONES) {
+-        /* Only process directories named thermal_zoneN */
+-        if (strncmp(ent->d_name, "thermal_zone", 12) != 0)
+-            continue;
+-
+-        char *endptr;
+-        long zone_num = strtol(ent->d_name + 12, &endptr, 10);
+-        if (*endptr != '\0') continue;  /* Not a valid number */
+-
+-        /* Build paths */
+-        char type_path[MAX_PATH_LEN];
+-        char temp_path[MAX_PATH_LEN];
+-        char name_path[MAX_PATH_LEN];
+-        snprintf(type_path, sizeof(type_path), "/sys/class/thermal/thermal_zone%d/type", (int)zone_num);
+-        snprintf(temp_path, sizeof(temp_path), "/sys/class/thermal/thermal_zone%d/temp", (int)zone_num);
+-        snprintf(name_path, sizeof(name_path), "/sys/class/thermal/thermal_zone%d/name", (int)zone_num);
+-
+-        /* Read zone type */
+-        char type_str[THERMAL_NAME_LEN] = {0};
+-        if (read_line(type_path, type_str, sizeof(type_str)) < 0)
+-            continue;  /* Skip unreadable zones */
+-
+-        /* Read zone name */
+-        char name_str[THERMAL_NAME_LEN] = {0};
+-        read_line(name_path, name_str, sizeof(name_str));
+-
+-        /* Read temperature */
+-        char temp_str[32] = {0};
+-        int temp_milli = 0;
+-        if (read_line(temp_path, temp_str, sizeof(temp_str)) == 0) {
+-            temp_milli = atoi(temp_str);
+-        }
+-
+-        /* Store zone info */
+-        ThermalZone *zone = &tm->zones[tm->nr_zones];
+-        zone->id = (int)zone_num;
+-        snprintf(zone->name, sizeof(zone->name), "%s", name_str);
+-        snprintf(zone->type, sizeof(zone->type), "%s", type_str);
+-        zone->temp_millidegC = temp_milli;
+-        zone->zone_type = classify_zone(type_str);
+-        zone->valid = true;
+-
+-        log_debug("thermal: zone[%d] %s (%s) = %d.%03d C",
+-                   zone->id, zone->name, zone->type,
+-                   temp_milli / 1000, temp_milli % 1000);
+-
+-        tm->nr_zones++;
++static void update_skin(ThermalManager *tm) {
++    if (!tm->policy.skin.nr_gears) return;
++    bool was_valid = tm->skin_valid;
++    tm->skin_valid = tm->skin_index >= 0 && tm->zones[tm->skin_index].valid;
++    if (!tm->skin_valid) {
++        if (was_valid || tm->skin_gear < 0)
++            log_error("thermal: shell sensor unavailable; holding strongest table caps");
++        tm->skin_gear = tm->policy.skin.nr_gears - 1;
++        return;
+     }
++    int old = tm->skin_gear;
++    tm->skin_temp = tm->zones[tm->skin_index].temp_millidegC;
++    /* On sensor recovery classify afresh; never reuse a synthetic hot row. */
++    int next = thermal_skin_next_gear(&tm->policy.skin, was_valid ? old : -1,
++                                      tm->skin_decision_temp, tm->skin_temp);
++    const ThermalSkinPolicy *p = &tm->policy.skin;
++    if (!was_valid || next != old ||
++        (old >= 0 && tm->skin_temp <= p->gears[old].down_temp))
++        tm->skin_decision_temp = tm->skin_temp;
++    tm->skin_gear = next;
++    if (!was_valid || next != old)
++        log_info("thermal: shell %s=%d mC, gear=%d", p->zone, tm->skin_temp,
++                 p->gears[next].status);
++}
+ 
+-    closedir(thermal_dir);
+-    log_info("thermal: discovered %d thermal zone(s)", tm->nr_zones);
+-    return tm->nr_zones;
++int thermal_manager_skin_temp(const ThermalManager *tm) {
++    return tm ? tm->skin_temp : 0;
++}
++int thermal_manager_skin_status(const ThermalManager *tm) {
++    return tm && tm->skin_gear >= 0 ? tm->policy.skin.gears[tm->skin_gear].status : -1;
++}
++bool thermal_manager_skin_valid(const ThermalManager *tm) {
++    return tm && tm->skin_valid;
++}
++int64_t thermal_manager_skin_cap(const ThermalManager *tm, int cluster) {
++    if (!tm || !tm->policy.skin.nr_gears) return 0;
++    if (cluster < -1 || cluster >= tm->policy.skin.nr_clusters) return 0;
++    int64_t cap = 0;
++    int start = tm->skin_valid ? tm->skin_gear : 0;
++    int end = tm->skin_valid ? start + 1 : tm->policy.skin.nr_gears;
++    /* Missing sensor: minimum across all rows, even nonmonotonic stock tables. */
++    for (int i = start; i < end; i++) {
++        const ThermalGear *g = &tm->policy.skin.gears[i];
++        int64_t value = cluster == -1 ? g->gpu_max_hz : g->cpu_max_hz[cluster];
++        if (value > 0 && (!cap || value < cap)) cap = value;
++    }
++    return cap;
+ }
+ 
+ /* A zone is only trusted if it is one of the CPU, CPU-subsystem, GPU or
+@@ -175,7 +222,7 @@
+  * whole policy. */
+ static bool thermal_zone_is_trusted(const char *type) {
+     static const char *prefixes[] = {
+-        "cpu", "cpuss", "gpuss", "soc", "gpu", "tsens", "cluster", "aoss",
++        "cpu", "cpuss", "qmx", "gpuss", "soc", "gpu", "tsens", "cluster", "aoss",
+     };
+     if (!type || !type[0]) return false;
+     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++) {
+@@ -186,7 +233,7 @@
+ }
+ 
+ ThermalState thermal_manager_update(ThermalManager *tm) {
+-    if (!tm || tm->nr_zones == 0) return THERMAL_NORMAL;
++    if (!tm) return THERMAL_NORMAL;
+ 
+     int prev_max = tm->max_temp;
+     int max_trusted = 0;
+@@ -196,10 +243,12 @@
+     for (int i = 0; i < tm->nr_zones; i++) {
+         ThermalZone *zone = &tm->zones[i];
+ 
++        /* Do not poll unrelated ADC/charger devices at the SoC sample rate. */
++        if (i != tm->skin_index && !thermal_zone_is_trusted(zone->type)) continue;
+         /* Re-read temperature */
+         char temp_path[MAX_PATH_LEN];
+         snprintf(temp_path, sizeof(temp_path),
+-                 "/sys/class/thermal/thermal_zone%d/temp", zone->id);
++                 "%s/thermal_zone%d/temp", tm->sysfs_root, zone->id);
+         char temp_str[32];
+         if (read_line(temp_path, temp_str, sizeof(temp_str)) < 0) {
+             zone->valid = false;
+@@ -209,7 +258,7 @@
+         errno = 0;
+         long measured = strtol(temp_str, &end, 10);
+         zone->valid = errno == 0 && end != temp_str && *end == '\0' &&
+-                      measured > 0 && measured < 150000;
++                      measured >= -40000 && measured <= 200000;
+         if (!zone->valid) continue;
+         zone->temp_millidegC = (int)measured;
+ 
+@@ -217,7 +266,7 @@
+ 
+         /* Plausibility. A millidegree reading below zero or above 150 C is a
+          * sensor glitch, not a temperature this part can reach. */
+-        if (t <= 0 || t >= 150000) {
++        if (t < -40000 || t > 200000) {
+             nr_rejected++;
+             continue;
+         }
+@@ -231,6 +280,8 @@
+         nr_used++;
+     }
+ 
++    update_skin(tm);
++
+     if (nr_used > 0) {
+         tm->max_temp = max_trusted;
+     } else {
+--- a/tests/test_skin_policy.c
++++ b/tests/test_skin_policy.c
+@@ -0,0 +1,100 @@
++#define _GNU_SOURCE
++#include "config.h"
++#include "thermal.h"
++#include "frequency_controller.h"
++#include "log.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/stat.h>
++
++#define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
++static void put(const char *root, int id, const char *file, const char *text) {
++    char path[512];
++    snprintf(path, sizeof(path), "%s/thermal_zone%d/%s", root, id, file);
++    FILE *f = fopen(path, "w"); CHECK(f); CHECK(fputs(text, f) >= 0); CHECK(fclose(f) == 0);
++}
++int main(int argc, char **argv) {
++    CHECK(argc == 2);
++    log_init(UPERF_LOG_ERROR, 0, NULL);
++    Config cfg; CHECK(config_load(&cfg, argv[1]) == 0); CHECK(config_validate(&cfg) == 0);
++    ThermalSkinPolicy *p = &cfg.thermal.skin;
++    CHECK(p->nr_gears == 21 && p->nr_clusters == 2);
++    CHECK(!strcmp(p->zone, "shell-back"));
++    CHECK(thermal_skin_next_gear(p, -1, 0, 32999) == 3);
++    CHECK(thermal_skin_next_gear(p, -1, 0, 33000) == 4);
++    CHECK(thermal_skin_next_gear(p, 4, 33000, 32000) == 4);
++    CHECK(thermal_skin_next_gear(p, 4, 33000, 31000) == 4);
++    CHECK(thermal_skin_next_gear(p, 4, 31000, 30999) == 3);
++    CHECK(thermal_skin_next_gear(p, 5, 33000, 33000) == 5);
++    CHECK(thermal_skin_next_gear(p, 4, 31000, 31000) == 4);
++    CHECK(thermal_skin_next_gear(p, 4, 33000, 45000) == 11);
++    CHECK(thermal_skin_next_gear(p, 11, 45000, 32000) == 4);
++    CHECK(thermal_skin_next_gear(p, 20, 63000, 61000) == 20);
++    CHECK(thermal_skin_next_gear(p, 20, 63000, 60999) == 19);
++    CHECK(thermal_skin_next_gear(p, 0, 25000, -10000) == 0);
++    // Every rising/falling boundary, including multi-row jumps.
++    for (int i = 1; i < p->nr_gears; i++) {
++        CHECK(thermal_skin_next_gear(p, -1, 0, p->gears[i].rise_temp) == i);
++        CHECK(thermal_skin_next_gear(p, i, p->gears[i].rise_temp,
++                                    p->gears[i].down_temp - 1) == i - 1);
++    }
++    CHECK(p->gears[4].cpu_max_hz[0] == 1862400000LL); // Prime, not six-core policy0
++    CHECK(p->gears[4].cpu_max_hz[1] == 2361600000LL);
++    int64_t gpu_opps[] = {826000000, 160000000, 726000000, 1200000000};
++    CHECK(frequency_controller_floor_opp(779000000, gpu_opps, 4, 160000000) == 726000000);
++    CHECK(frequency_controller_floor_opp(100, gpu_opps, 4, 160000000) == 160000000);
++
++    char root[] = "/tmp/uperf-thermal-XXXXXX";
++    CHECK(mkdtemp(root));
++    for (int i = 0; i < 100; i++) {
++        char path[512]; snprintf(path, sizeof(path), "%s/thermal_zone%d", root, i);
++        CHECK(mkdir(path, 0700) == 0);
++        put(root, i, "type", i == 80 ? "shell-back\n" : i == 0 ? "cpu-0-0-0-thermal\n" : "adc-usbc-thermal\n");
++        put(root, i, "temp", i == 80 ? "34000\n" : i == 0 ? "50000\n" : "190000\n");
++    }
++    ThermalPolicy policy = thermal_default_policy(); policy.skin = *p;
++    ThermalManager *tm = thermal_manager_new(&policy); CHECK(tm);
++    CHECK(thermal_manager_discover_at(tm, root) == 100);
++    CHECK(thermal_manager_update(tm) == THERMAL_NORMAL);
++    CHECK(thermal_manager_get_max_temp(tm) == 50000); // no mixing ADC with die thresholds
++    CHECK(thermal_manager_skin_valid(tm)); CHECK(thermal_manager_skin_status(tm) == 3);
++    CHECK(thermal_manager_skin_cap(tm, 0) == 1862400000LL);
++    put(root, 80, "temp", "45000\n"); thermal_manager_update(tm);
++    CHECK(thermal_manager_skin_status(tm) == 10);
++    CHECK(thermal_manager_skin_cap(tm, -1) == 779000000);
++    put(root, 80, "temp", "33000\n"); thermal_manager_update(tm);
++    CHECK(thermal_manager_skin_status(tm) == 4);
++    for (int i = 0; i < 5; i++) {
++        thermal_manager_update(tm);
++        CHECK(thermal_manager_skin_status(tm) == 4);
++    }
++    put(root, 80, "temp", "32999\n"); thermal_manager_update(tm);
++    CHECK(thermal_manager_skin_status(tm) == 3);
++    put(root, 80, "temp", "invalid\n"); thermal_manager_update(tm);
++    CHECK(!thermal_manager_skin_valid(tm));
++    CHECK(thermal_manager_skin_cap(tm, 0) == 883200000);
++    CHECK(thermal_manager_skin_cap(tm, 1) == 998400000);
++    CHECK(thermal_manager_skin_cap(tm, -1) == 342000000);
++    put(root, 80, "temp", "30000\n"); thermal_manager_update(tm);
++    CHECK(thermal_manager_skin_valid(tm)); CHECK(thermal_manager_skin_cap(tm, 0) == 0);
++    put(root, 0, "temp", "bad\n"); CHECK(thermal_manager_update(tm) == THERMAL_CRITICAL);
++    put(root, 0, "temp", "160000\n"); CHECK(thermal_manager_update(tm) == THERMAL_CRITICAL);
++    CHECK(thermal_manager_get_max_temp(tm) == 160000);
++    thermal_manager_free(tm);
++    for (int i = 0; i < 100; i++) {
++        char path[512];
++        snprintf(path, sizeof(path), "%s/thermal_zone%d/temp", root, i); CHECK(unlink(path) == 0);
++        snprintf(path, sizeof(path), "%s/thermal_zone%d/type", root, i); CHECK(unlink(path) == 0);
++        snprintf(path, sizeof(path), "%s/thermal_zone%d", root, i); CHECK(rmdir(path) == 0);
++    }
++    tm = thermal_manager_new(&policy); CHECK(tm);
++    CHECK(thermal_manager_discover_at(tm, root) == 0);
++    CHECK(thermal_manager_update(tm) == THERMAL_CRITICAL);
++    CHECK(thermal_manager_skin_cap(tm, 0) == 883200000);
++    thermal_manager_free(tm); CHECK(rmdir(root) == 0);
++    config_free(&cfg); log_shutdown();
++    puts("Stock skin policy: boundaries, caps, 100 zones, failures and recovery passed");
++    return 0;
++}

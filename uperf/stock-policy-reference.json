@@ -1,0 +1,539 @@
+{
+  "sources_sha256": {
+    "vendor/perf/targetconfig.xml": "9243f1ee690f4516f5704ba37f63a14ca38f2a8482139df1bec502c981820881",
+    "vendor/perf/perfboostsconfig.xml": "09035bca5658ef46669110844c1f046c07629c9844daf9e1a833238474d2464f",
+    "vendor/perf/targetresourceconfigs.xml": "2ac3020c43f4c32c4920a3c3743db660f27c80a1fad0d380c340593d38d1c02a",
+    "odm/temperature_profile/sys_thermal_control_config.xml": "d72222f9d43f8af531cca7aad8640810b00d56f4f616d1ac1538bba0a54c6d49",
+    "my_product/power_profile/power_profile.xml": "41ec7c5366859c3ae3e43c6efc6c14f5565f2c4087bde424830e93bdcbc3858a",
+    "vendor-bin/init.kernel.post_boot-canoe_default_6_2.sh": "abc95cc4afa2b58d9265db03100a571ac63647de882b7e14c7ff52544fb0152e",
+    "system_ext/init/oplus_performance_bench.rc": "93dd127c6d89a07d39c53c6a4eb69b4fc93eec304141308fa2ea151c6482a99d"
+  },
+  "cpu_stock_data": {
+    "cpu.clusters.cores": [
+      6.0,
+      2.0
+    ],
+    "cpu.core_speeds.cluster0": [
+      384000.0,
+      537600.0,
+      691200.0,
+      787200.0,
+      883200.0,
+      998400.0,
+      1113600.0,
+      1228800.0,
+      1324800.0,
+      1440000.0,
+      1555200.0,
+      1670400.0,
+      1785600.0,
+      1900800.0,
+      1996800.0,
+      2112000.0,
+      2227200.0,
+      2361600.0,
+      2496000.0,
+      2611200.0,
+      2745600.0,
+      2899200.0,
+      3033600.0,
+      3187200.0,
+      3302400.0,
+      3398400.0,
+      3513600.0,
+      3628800.0
+    ],
+    "cpu.core_speeds.cluster1": [
+      768000.0,
+      883200.0,
+      1017600.0,
+      1132800.0,
+      1267200.0,
+      1382400.0,
+      1497600.0,
+      1632000.0,
+      1747200.0,
+      1862400.0,
+      1977600.0,
+      2112000.0,
+      2227200.0,
+      2438400.0,
+      2668800.0,
+      2880000.0,
+      3129600.0,
+      3398400.0,
+      3648000.0,
+      3763200.0,
+      3859200.0,
+      3974400.0,
+      4070400.0,
+      4185600.0,
+      4262400.0,
+      4339200.0,
+      4396800.0,
+      4512000.0,
+      4608000.0
+    ],
+    "cpu.core_power.cluster0": [
+      19.4,
+      25.0,
+      30.5,
+      34.7,
+      40.2,
+      46.1,
+      51.9,
+      58.9,
+      65.2,
+      72.9,
+      80.2,
+      89.4,
+      98.7,
+      107.7,
+      116.9,
+      128.1,
+      139.3,
+      154.6,
+      172.3,
+      188.0,
+      208.3,
+      235.0,
+      268.4,
+      298.9,
+      332.5,
+      392.5,
+      428.4,
+      460.6
+    ],
+    "cpu.core_power.cluster1": [
+      74.5,
+      84.2,
+      101.1,
+      115.2,
+      133.4,
+      147.5,
+      167.9,
+      189.9,
+      205.9,
+      226.5,
+      248.5,
+      273.9,
+      295.9,
+      347.5,
+      405.5,
+      454.2,
+      532.5,
+      631.5,
+      740.5,
+      857.0,
+      896.2,
+      955.7,
+      1046.7,
+      1067.5,
+      1197.3,
+      1219.7,
+      1313.4,
+      1638.8,
+      1717.3
+    ]
+  },
+  "thermal_levels": {
+    "thermal_cpulevel": [
+      {
+        "index": "0",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "3033600,3398400",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "3302400,3974400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "1",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "2899200,2880000",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "3033600,3398400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "2",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "2745600,2438400",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2899200,2880000",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "3",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "2361600,1862400",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2745600,2438400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "4",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "2361600,1632000",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2361600,2112000",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "5",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "2227200,1632000",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2361600,2112000",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "6",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1996800,1632000",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2361600,1862400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "7",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1785600,1497600",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2361600,1862400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "8",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1555200,1267200",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "2227200,1632000",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "9",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1324800,1382400",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "1996800,1632000",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "10",
+        "maxCpuCore": "-1,0",
+        "maxCpuFreq": "1555200,883200",
+        "boostCpuCoreCeiling": "-1,0",
+        "boostCeiling": "1555200,883200",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "11",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1324800,1017600",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "1785600,1382400",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "12",
+        "maxCpuCore": "-1,-1",
+        "maxCpuFreq": "1113600,1017600",
+        "boostCpuCoreCeiling": "-1,-1",
+        "boostCeiling": "1324800,1017600",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      },
+      {
+        "index": "13",
+        "maxCpuCore": "-1,0",
+        "maxCpuFreq": "998400,883200",
+        "boostCpuCoreCeiling": "-1,0",
+        "boostCeiling": "998400,883200",
+        "ddr": "-1",
+        "lpm": "-1",
+        "sb": "-1",
+        "fpsgo": "-1"
+      }
+    ],
+    "thermal_gpulevel": [
+      {
+        "index": "0",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "-1"
+      },
+      {
+        "index": "1",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "826000000"
+      },
+      {
+        "index": "2",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "779000000"
+      },
+      {
+        "index": "3",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "726000000"
+      },
+      {
+        "index": "4",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "578000000"
+      },
+      {
+        "index": "5",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "422000000"
+      },
+      {
+        "index": "6",
+        "maxGpuCore": "-1",
+        "maxGpuFreq": "342000000"
+      }
+    ]
+  },
+  "notes": [
+    "CPU power values are battery current in mA, not watts.",
+    "Temperature-to-tempGear mapping is not provided in the readable thermal level XML.",
+    "Kernel SCMI exposes 4512000 and 4608000 kHz as boost frequencies; they are not daily defaults."
+  ],
+  "global_thermal_gears": [
+    {
+      "tempGear": "0",
+      "cpu": "-1",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "1",
+      "cpu": "-1",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "2",
+      "cpu": "-1",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "3",
+      "cpu": "3",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "4",
+      "cpu": "4",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "5",
+      "cpu": "5",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "6",
+      "cpu": "6",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "7",
+      "cpu": "6",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "8",
+      "cpu": "7",
+      "gpu": "-1"
+    },
+    {
+      "tempGear": "9",
+      "cpu": "8",
+      "gpu": "1"
+    },
+    {
+      "tempGear": "10",
+      "cpu": "9",
+      "gpu": "2"
+    },
+    {
+      "tempGear": "11",
+      "cpu": "11",
+      "gpu": "3"
+    },
+    {
+      "tempGear": "12",
+      "cpu": "12",
+      "gpu": "3"
+    },
+    {
+      "tempGear": "13",
+      "cpu": "13",
+      "gpu": "4"
+    },
+    {
+      "tempGear": "14",
+      "cpu": "13",
+      "gpu": "5"
+    },
+    {
+      "tempGear": "15",
+      "cpu": "13",
+      "gpu": "6"
+    },
+    {
+      "tempGear": "16",
+      "cpu": "13",
+      "gpu": "6"
+    },
+    {
+      "tempGear": "17",
+      "cpu": "13",
+      "gpu": "6"
+    },
+    {
+      "tempGear": "18",
+      "cpu": "13",
+      "gpu": "6"
+    },
+    {
+      "tempGear": "19",
+      "cpu": "13",
+      "gpu": "6"
+    }
+  ],
+  "horae_research": {
+    "project": "25978",
+    "config_version": "2026020911",
+    "base_version": "2021081015",
+    "thermal_status_model": {
+      "temp_threshold": [
+        25,
+        27,
+        29,
+        31,
+        33,
+        35,
+        37,
+        39,
+        40,
+        41,
+        43,
+        45,
+        47,
+        49,
+        51,
+        53,
+        55,
+        57,
+        59,
+        61,
+        63
+      ],
+      "temp_threshold_down": [
+        23,
+        25,
+        27,
+        29,
+        31,
+        33,
+        35,
+        37,
+        39,
+        40,
+        41,
+        43,
+        45,
+        47,
+        49,
+        51,
+        53,
+        55,
+        57,
+        59,
+        61
+      ],
+      "thermal_status": [
+        -1,
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19
+      ],
+      "thermal_status_report": [
+        0,
+        3,
+        6
+      ]
+    },
+    "source_sha256": {
+      "system_ext/bin/horae": "a607c1910ccb831873bae5f7e3ae28bddd793a8fd336ff934bf15d1c1cc120e8",
+      "system_ext/etc/horae/horae.conf": "9511be5968fb810ad4c0567471f37c4ccfd7626a9aca11eb22b24366baf2ea83",
+      "odm/etc/horae/horae_target.conf": "d4345c6f826e4c03dcc932bf5d1356fb304bc723dbccd423956f2777ce28f6d6",
+      "odm/etc/temperature_profile/sys_thermal_control_config.xml": "d72222f9d43f8af531cca7aad8640810b00d56f4f616d1ac1538bba0a54c6d49",
+      "system_ext/app/Battery/Battery.apk": "382314cc65f7bbed3892fd138c666a28861756586b07a20b37ceb6b58b792363",
+      "system/framework/oplus-framework.jar": "3b47a02bec547b3218f8a9ff94e11bb443e985b9b980314a9e0bedd82df8af78",
+      "dtbo.img": "5284388ecd80c8c2b30b2f075c1e6a7428fbbb7cb69e41661adfa0112fa39c24"
+    },
+    "evidence": "research/THERMAL.md",
+    "live_sensor_gap": [
+      "sys-therm-2",
+      "sys-therm-4",
+      "board_temp",
+      "chg_cp_therm"
+    ],
+    "runtime_status": "Stock thermal research complete enough to identify tables and sensor prerequisites; existing daemon thermal policy not yet replaced."
+  }
+}
