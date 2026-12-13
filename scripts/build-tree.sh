@@ -43,7 +43,7 @@ die() { log "ERROR: $*"; exit 1; }
 [ "$(id -u)" = 0 ] || die "must run as root (build.sh re-execs under sudo)"
 command -v debootstrap >/dev/null 2>&1 || die "debootstrap not found on host"
 [ -f "${KEYRING}" ] || die "archive keyring missing: ${KEYRING}"
-[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "binfmt qemu-aarch64 not registered (install qemu-user-static)"
+[ "$(uname -m)" = aarch64 ] || [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] || die "binfmt qemu-aarch64 not registered (install qemu-user-static)"
 
 # mounts to undo on exit (most-nested first)
 MOUNTED=""

@@ -171,7 +171,7 @@ if [ -n "${need_pkgs}" ]; then
     apt-get update -qq || true
     apt-get install -y --no-install-recommends ${need_pkgs} >/dev/null
 fi
-[ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
+[ "$(uname -m)" = aarch64 ] || [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ] \
     || die "binfmt qemu-aarch64 not registered on the host (install qemu-user-static)"
 
 mkdir -p "${WORK}/logs" "${WORK}/staging" "${WORK}/debs" \

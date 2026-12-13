@@ -41,7 +41,13 @@ ISP_VERSION=$(dpkg-parsechangelog -l "${SENSOR_SRC}/iio-sensor-proxy-overlay/cha
 
 STAGE="$(dirname "${DEB_OUT}")/sensors-build/staging"
 CACHE="$(dirname "${DEB_OUT}")/sensors-build/apt-cache"
+ISP_STAGE_SRC="$(dirname "${DEB_OUT}")/sensors-build/isp-src"
 mkdir -p "${STAGE}" "${CACHE}/archives/partial" "${CACHE}/lists/partial" "${DEB_OUT}"
+
+# Unpack iio-sensor-proxy .dsc on the host so guest tar never has to run
+# under qemu-user when building on x86_64 hosts.
+rm -rf "${ISP_STAGE_SRC}"
+dpkg-source -x "${SENSOR_SRC}/upstream/iio-sensor-proxy_3.9-1.dsc" "${ISP_STAGE_SRC}" >/dev/null
 
 log "building in a one-shot stock ${BASE} (linux/arm64) container"
 # MIRROR=... (e.g. the TUNA ubuntu-ports mirror) also speeds up the build
@@ -55,6 +61,7 @@ podman run --rm \
     --platform linux/arm64 \
     "${EXTRA_ENV[@]}" \
     -v "${SENSOR_SRC}:/src:ro" \
+    -v "${ISP_STAGE_SRC}:/isp-src:ro" \
     -v "${STAGE}:/stage" \
     -v "${CACHE}/archives:/var/cache/apt/archives" \
     -v "${CACHE}/lists:/var/lib/apt/lists" \
@@ -129,7 +136,7 @@ mv /tmp/iceland-sensors_*_all.deb "${S}/"
 echo "== unpack + patch + build iio-sensor-proxy with SSC lifecycle fixes"
 cd /tmp
 rm -rf isp
-dpkg-source -x "${B}/upstream/iio-sensor-proxy_3.9-1.dsc" isp >/dev/null
+cp -a /isp-src isp
 mkdir -p isp/debian/patches
 touch isp/debian/patches/series
 while IFS= read -r patch; do

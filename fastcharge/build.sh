@@ -51,6 +51,7 @@ mkdir -p "${CACHE}/archives/partial" "${CACHE}/lists/partial" "${STAGE}"
 
 log "building in a one-shot stock ${BASE} (linux/arm64) container"
 podman run --rm \
+    --security-opt seccomp=unconfined \
     --platform linux/arm64 \
     -e DEB_NAME="${DEB_NAME}" \
     -v "${META}:/src:ro" \
