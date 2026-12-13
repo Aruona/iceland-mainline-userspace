@@ -82,7 +82,7 @@ echo "== build iceland-sensors (native arm64)"
 rm -rf /tmp/iceland-sensors
 cp -a "${B}/iceland-sensors" /tmp/iceland-sensors
 cd /tmp/iceland-sensors
-dpkg-buildpackage -us -uc -b 2>&1 | tail -2
+dpkg-buildpackage -us -uc -b
 mv /tmp/iceland-sensors_*_all.deb "${S}/"
 
 echo "== unpack + patch + build iio-sensor-proxy with SSC lifecycle fixes"
