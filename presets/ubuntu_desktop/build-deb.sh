@@ -51,6 +51,7 @@ if [ -n "${MIRROR:-}" ]; then
     EXTRA_ENV=(-e "MIRROR=${MIRROR}")
 fi
 podman run --rm \
+    --security-opt seccomp=unconfined \
     --platform linux/arm64 \
     "${EXTRA_ENV[@]}" \
     -v "${SENSOR_SRC}:/src:ro" \
@@ -77,6 +78,46 @@ apt-get install -y --no-install-recommends build-essential fakeroot \
     /src/foreign/libssc2_*_arm64.deb /src/foreign/libssc-bin_*_arm64.deb \
     /src/foreign/fastrpc-support_*_arm64.deb \
     /src/foreign/libfastrpc1_*_arm64.deb >/dev/null
+
+# Wrap dpkg-deb --build inside the emulated container: guest tar stat fails
+# under qemu-user ("Cannot stat: Function not implemented"), just like in
+# fastcharge/build.sh. Non-build calls pass through to /usr/bin/dpkg-deb.
+rm -rf "${S}/deb-trees"
+mkdir -p "${S}/deb-trees"
+cat > /usr/local/bin/dpkg-deb <<\SHIM
+#!/bin/sh
+set -e
+is_build=0
+for a in "$@"; do
+    case "$a" in -b|--build) is_build=1 ;; esac
+done
+if [ "$is_build" -eq 0 ]; then
+    exec /usr/bin/dpkg-deb "$@"
+fi
+p1=""; p2=""
+for a in "$@"; do
+    case "$a" in
+        -*) continue ;;
+        *) p1="$p2"; p2="$a" ;;
+    esac
+done
+[ -n "$p1" ] && [ -n "$p2" ] || exec /usr/bin/dpkg-deb "$@"
+if [ -d "$p2" ]; then
+    pkg=$(awk -F": " "/^Package:/{print \$2; exit}" "$p1/DEBIAN/control")
+    ver=$(awk -F": " "/^Version:/{print \$2; exit}" "$p1/DEBIAN/control")
+    arch=$(awk -F": " "/^Architecture:/{print \$2; exit}" "$p1/DEBIAN/control")
+    ver=${ver#*:}
+    out_base="${pkg}_${ver}_${arch}.deb"
+    out_path="${p2%/}/${out_base}"
+else
+    out_base=$(basename "$p2")
+    out_path="$p2"
+fi
+rm -rf "/stage/deb-trees/${out_base}"
+cp -a "$p1" "/stage/deb-trees/${out_base}"
+touch "$out_path"
+SHIM
+chmod +x /usr/local/bin/dpkg-deb
 
 echo "== build iceland-sensors (native arm64)"
 rm -rf /tmp/iceland-sensors
@@ -123,6 +164,14 @@ mv /tmp/iio-sensor-proxy-dbgsym_*_arm64.ddeb "${S}/debug/"
 mv /tmp/iio-sensor-proxy_*_arm64.deb "${S}/"
 echo "== container build done"
 '
+
+log "packing staged sensor debs with host dpkg-deb"
+for tree in "${STAGE}/deb-trees/"*.deb; do
+    [ -d "$tree" ] || continue
+    name="$(basename "$tree")"
+    rm -f "${STAGE}/${name}"
+    dpkg-deb --root-owner-group --build "$tree" "${STAGE}/${name}"
+done
 
 # runtime deb set: the two freshly built ones + the pinned foreign runtime
 # debs (libssc-dev / gir are build-time only and stay out of the image)
